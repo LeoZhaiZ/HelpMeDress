@@ -5,8 +5,7 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
 
-from src.embed import EmbeddingService
-from src.search import VectorSearchService
+from src.catalog import create_catalog_services
 from src.outfit_builder import OutfitBuilder
 
 
@@ -20,8 +19,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-embedding_service = EmbeddingService()
-search_service = VectorSearchService()
+embedding_service, search_service = create_catalog_services()
 outfit_builder = OutfitBuilder()
 
 
