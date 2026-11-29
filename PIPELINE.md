@@ -693,3 +693,28 @@ conclusion.
 i saved the new weights in `data/processed/checkpoints/clip_triplet_1000.pt`
 and the rankings in
 `data/processed/retrieval_evaluation_trained_1000_category_filtered.json`.
+
+# November 29 - trying the same checkpoint on a bigger gallery
+i kept the 1000-triplet checkpoint and tested it again on 500 cropped
+validation queries and 5000 shop items. that includes the original 100 queries
+and 400 more. i compared both versions of clip with the category filter on
+and off using the same queries and gallery.
+
+| Training triplets | Category filter | Recall@1 | Recall@5 | Recall@10 |
+| ---: | :--- | ---: | ---: | ---: |
+| 0 (pretrained CLIP) | Off | 14.8% | 26.2% | 31.4% |
+| 1,000 | Off | 22.2% | 36.4% | 45.6% |
+| 0 (pretrained CLIP) | On | 22.6% | 43.8% | 53.4% |
+| 1,000 | On | 38.8% | 60.8% | 70.4% |
+
+22 queries lost all their correct matches when the category filter was on
+because the query and shop labels disagreed. i counted those as misses for
+both models so every row is still out of 500 queries.
+
+the gain held on the 400 extra queries too. Recall@5 went from 27.25% to
+36% with the filter off, and from 45.25% to 60.75% with it on. the old
+86% was from the smaller benchmark. this run tells me how the same weights
+did with a larger pool of shop items and more queries.
+
+i saved the per-query rankings in
+`data/processed/retrieval_benchmark_500q_5000g/`.
