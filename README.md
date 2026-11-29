@@ -26,13 +26,10 @@ see [PIPELINE.md](PIPELINE.md).
 
 ## Training Status
 
-The project currently uses the pretrained
-`openai/clip-vit-base-patch32` model for the application. Preparing images,
-creating embeddings, and storing them in Qdrant still do not update CLIP's
-weights. `scripts/train_clip_triplet.py` is the first isolated training step:
-it freezes the ViT backbone, updates the visual projection with triplet loss,
-and saves a checkpoint. The retrieval evaluator can load that checkpoint for
-baseline comparisons, but the FastAPI/Qdrant application does not use it yet.
+The application defaults to pretrained `openai/clip-vit-base-patch32`.
+`scripts/train_clip_triplet.py` freezes the ViT backbone, updates the visual
+projection with triplet loss, and saves a checkpoint. The evaluator and the
+application can both load that projection.
 
 For a small training smoke test using the identity-separated manifests:
 
@@ -42,6 +39,15 @@ python scripts/train_clip_triplet.py
 
 The default run uses 64 training triplets and 32 tuning triplets. Increase
 `--train-limit` and `--tuning-limit` only after this small run succeeds.
+
+To reproduce the 1,000-triplet checkpoint used in the app setup below, keep
+the default seed and one epoch and run the trainer with these settings.
+
+```bash
+python scripts/train_clip_triplet.py \
+  --train-limit 1000 --tuning-limit 200 \
+  --output data/processed/checkpoints/clip_triplet_1000.pt
+```
 
 To compare a saved projection against the pretrained CLIP baseline on the same
 retrieval subset:
@@ -146,6 +152,22 @@ GET  /items/count
 POST /search/similar
 POST /outfit/generate
 ```
+
+To run the app with the 1,000-triplet checkpoint, start Qdrant and run the
+following commands in the same terminal.
+
+```bash
+export HELPMEDRESS_CLIP_CHECKPOINT=data/processed/checkpoints/clip_triplet_1000.pt
+python scripts/batch_ingest.py \
+  --metadata data/processed/deepfashion2_validation_shop_metadata.json
+uvicorn src.api:app --reload
+```
+
+The checkpoint is created locally by the trainer. Ingestion and the API use a
+Qdrant collection named from the loaded projection weights. Each set of weights
+gets its own collection, so you can switch back to the pretrained catalog with
+`unset HELPMEDRESS_CLIP_CHECKPOINT` and a restart. The Streamlit sidebar shows
+which collection the API is searching.
 
 ### 6. Start the frontend
 
