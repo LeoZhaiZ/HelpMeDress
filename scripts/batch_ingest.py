@@ -15,10 +15,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config import EMBEDDING_SIZE  # noqa: E402
-from src.embed import EmbeddingService  # noqa: E402
+from src.catalog import create_catalog_services  # noqa: E402
 from src.qdrant_ids import to_qdrant_id  # noqa: E402
-from src.search import VectorSearchService  # noqa: E402
 
 
 def parse_args():
@@ -88,13 +86,14 @@ def main():
     skipped_count = 0
 
     # Load CLIP once, then reuse the same model for every image batch.
-    embedding_service = EmbeddingService()
-    search_service = VectorSearchService()
+    embedding_service, search_service = create_catalog_services()
 
     if args.reset:
         search_service.delete_collection_if_exists()
 
-    search_service.create_collection_if_needed(EMBEDDING_SIZE)
+    search_service.create_collection_if_needed(
+        vector_size=embedding_service.get_embedding_size()
+    )
 
     for batch_start in range(0, total_attempted, args.batch_size):
         batch_items = catalog_items[
