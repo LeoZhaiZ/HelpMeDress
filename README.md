@@ -169,6 +169,21 @@ gets its own collection, so you can switch back to the pretrained catalog with
 `unset HELPMEDRESS_CLIP_CHECKPOINT` and a restart. The Streamlit sidebar shows
 which collection the API is searching.
 
+If you already prepared the DeepFashion2 training crops, you can add 500
+distinct shop garments to that demo catalog.
+
+```bash
+export HELPMEDRESS_CLIP_CHECKPOINT=data/processed/checkpoints/clip_triplet_1000.pt
+python scripts/build_shop_catalog.py
+python scripts/validate_catalog.py \
+  --metadata data/processed/deepfashion2_demo_shop_catalog.json
+python scripts/batch_ingest.py \
+  --metadata data/processed/deepfashion2_demo_shop_catalog.json
+```
+
+The same seed and metadata produce the same catalog IDs, so rerunning these
+commands updates the existing entries.
+
 ### 6. Start the frontend
 
 In a second terminal:
