@@ -718,3 +718,20 @@ did with a larger pool of shop items and more queries.
 
 i saved the per-query rankings in
 `data/processed/retrieval_benchmark_500q_5000g/`.
+
+# November 29 - giving the app a bigger shop catalog
+i added 500 shop crops from the training split, one per labeled garment.
+the selection uses seed 42 so i can build the same catalog again. i kept the
+18 validation shop entries already in qdrant, so the fine-tuned app now has
+518 items to search.
+
+i tried the same 3 full consumer photos before and after adding the new
+items. with 18 items all 3 had an exact match in the top 5 without a category
+filter. with 518 items, all 3 exact matches fell out of the unfiltered top 5.
+using the known clothing category brought one match back into the top 5.
+
+then i cropped each photo with its deepfashion2 bounding box and uploaded it
+again. the two dress photos (both of the same dress) put the correct item at
+rank 2 without a filter and rank 1 with the dress filter. the top still missed.
+these were just 3 uploads, but im going to try a crop step in the app since
+the two dress photos worked better when i framed the garment.
