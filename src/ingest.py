@@ -3,8 +3,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from src.embed import EmbeddingService
-from src.search import VectorSearchService
+from src.catalog import create_catalog_services
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -22,8 +21,7 @@ def main():
     if not catalog_items:
         raise ValueError("catalog_metadata.json is empty.")
 
-    embedding_service = EmbeddingService()
-    search_service = VectorSearchService()
+    embedding_service, search_service = create_catalog_services()
 
     search_service.create_collection_if_needed(
         vector_size=embedding_service.get_embedding_size()
