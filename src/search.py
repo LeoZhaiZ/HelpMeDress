@@ -23,8 +23,8 @@ class VectorSearchService:
     the most visually similar items.
     """
 
-    def __init__(self):
-        self.collection_name = QDRANT_COLLECTION_NAME
+    def __init__(self, collection_name: str = QDRANT_COLLECTION_NAME):
+        self.collection_name = collection_name
         self.client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
 
     def create_collection_if_needed(self, vector_size: int):
