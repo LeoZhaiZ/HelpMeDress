@@ -49,6 +49,13 @@ python scripts/train_clip_triplet.py \
   --output data/processed/checkpoints/clip_triplet_1000.pt
 ```
 
+For repeat training runs, pass
+`--feature-cache data/cache/clip_vision_features.sqlite3`. The first run
+stores each selected image's pooled output from the frozen encoder. Later
+runs reuse those features and encode new or changed images. Every batch
+still applies and trains the visual projection. Keep the same cache path
+when increasing the triplet limit so overlapping images can be reused.
+
 To compare a saved projection against the pretrained CLIP baseline on the same
 retrieval subset:
 
