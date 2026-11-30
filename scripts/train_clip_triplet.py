@@ -53,6 +53,10 @@ def parse_args():
         help="Triplets per batch; CLIP sees three times this many images."
     )
     parser.add_argument(
+        "--feature-cache",
+        help="Optional SQLite path for reusing frozen CLIP vision features."
+    )
+    parser.add_argument(
         "--epochs",
         type=int,
         default=1,
@@ -112,6 +116,12 @@ def parse_args():
         parser.error("--learning-rate must be positive.")
     if args.margin < 0:
         parser.error("--margin cannot be negative.")
+    if (
+        args.feature_cache
+        and resolve_from_project(args.feature_cache).resolve()
+        == resolve_from_project(args.output).resolve()
+    ):
+        parser.error("--feature-cache and --output must be different files.")
 
     return args
 
@@ -133,7 +143,7 @@ def choose_subset_indexes(length: int, limit: int, seed: int) -> list[int]:
 
 
 def collate_triplets(samples: list[dict]) -> dict[str, list]:
-    """Keep PIL images in lists until the CLIP processor batches them."""
+    """Group the images or cached features by triplet role."""
     batch = {
         role: [sample[role] for sample in samples]
         for role in TRIPLET_ROLES
@@ -186,18 +196,24 @@ def freeze_everything_except_projection(model) -> tuple[int, int]:
 def encode_triplet_batch(torch, functional, model, processor, batch, device):
     """Encode all three triplet roles with the same model weights."""
     batch_size = len(batch["anchor"])
-    images = [
-        image
+    samples = [
+        sample
         for role in TRIPLET_ROLES
-        for image in batch[role]
+        for sample in batch[role]
     ]
-    pixel_values = processor(
-        images=images,
-        return_tensors="pt"
-    ).pixel_values.to(device)
+    if processor is None:
+        features = torch.stack(samples).to(
+            device=device, dtype=model.visual_projection.weight.dtype
+        )
+        image_embeds = model.visual_projection(features)
+    else:
+        pixel_values = processor(
+            images=samples,
+            return_tensors="pt"
+        ).pixel_values.to(device)
+        image_embeds = model(pixel_values=pixel_values).image_embeds
 
-    outputs = model(pixel_values=pixel_values)
-    embeddings = functional.normalize(outputs.image_embeds, p=2, dim=-1)
+    embeddings = functional.normalize(image_embeds, p=2, dim=-1)
     return embeddings.split(batch_size, dim=0)
 
 
@@ -385,6 +401,27 @@ def main() -> int:
         flush=True
     )
 
+    if args.feature_cache:
+        from src.vision_cache import load_vision_features
+
+        image_paths = {
+            dataset.image_path(index, role)
+            for dataset, indexes in (
+                (training_dataset, training_indexes),
+                (tuning_dataset, tuning_indexes)
+            )
+            for index in indexes
+            for role in TRIPLET_ROLES
+        }
+        features = load_vision_features(
+            image_paths, resolve_from_project(args.feature_cache),
+            model.vision_model, processor, device, batch_size=32
+        )
+        training_dataset.cached_features = features
+        tuning_dataset.cached_features = features
+        processor = None
+        print("Training from cached frozen vision features.", flush=True)
+
     optimizer = AdamW(
         model.visual_projection.parameters(),
         lr=args.learning_rate
@@ -451,6 +488,7 @@ def main() -> int:
         "margin": args.margin,
         "learning_rate": args.learning_rate,
         "epochs": args.epochs,
+        "used_feature_cache": bool(args.feature_cache),
         "training_metrics": training_metrics,
         "baseline_tuning_metrics": baseline_metrics,
         "final_tuning_metrics": final_tuning_metrics,
