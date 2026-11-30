@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import torch
 from PIL import Image
@@ -33,6 +34,35 @@ class PixelProcessor:
 
 
 class VisionCacheTests(unittest.TestCase):
+    def test_retries_a_read_that_changes_the_image_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = root / "image.png"
+            Image.new("RGB", (2, 2), (10, 20, 30)).save(image)
+            original_mtime = image.stat().st_mtime_ns
+            original_open = Image.open
+            encoder = TinyEncoder()
+
+            def load():
+                return load_vision_features(
+                    [image], root / "features.sqlite3", encoder, PixelProcessor(),
+                    torch.device("cpu"), batch_size=2
+                )[image]
+
+            def open_while_materializing(path):
+                if image.stat().st_mtime_ns == original_mtime:
+                    Image.new("RGB", (2, 2), (30, 20, 10)).save(path)
+                    os.utime(path, ns=(original_mtime, original_mtime + 1_000_000_000))
+                return original_open(path)
+
+            with patch("src.vision_cache.Image.open", side_effect=open_while_materializing) as opened:
+                feature = load()
+                self.assertEqual(opened.call_count, 2)
+
+            torch.testing.assert_close(feature, torch.tensor([30., 20., 10.]))
+            torch.testing.assert_close(load(), feature)
+            self.assertEqual(encoder.calls, 1)
+
     def test_reuses_features_and_invalidates_changed_images_and_weights(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
