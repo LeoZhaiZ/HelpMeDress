@@ -735,3 +735,31 @@ again. the two dress photos (both of the same dress) put the correct item at
 rank 2 without a filter and rank 1 with the dress filter. the top still missed.
 these were just 3 uploads, but im going to try a crop step in the app since
 the two dress photos worked better when i framed the garment.
+
+# November 29 - training on 2000 triplets
+i started from pretrained clip again with the same seed, margin, learning
+rate, and batch size. the run includes the original 1000 triplets and 1000
+more. icloud stalled on some of the planned crops, so i swapped 160 incomplete
+triplets for complete ones that were already local. the exact selection is
+saved in `data/processed/deepfashion2_train_triplets_2000_local.json`.
+
+one epoch now gives me 500 weight updates. on the same 200 tuning triplets,
+loss went from 0.1460 before training to 0.0477 after. the 1000-triplet run
+finished at 0.0652 on those same tuning examples.
+
+i used the same 500 cropped queries and 5000 shop items as the last benchmark.
+the 22 queries whose matches were removed by the category filter still count
+as misses in the filtered rows.
+
+| Training triplets | Category filter | Recall@1 | Recall@5 | Recall@10 |
+| ---: | :--- | ---: | ---: | ---: |
+| 1,000 | Off | 22.2% | 36.4% | 45.6% |
+| 2,000 | Off | 24.2% | 44.8% | 54.8% |
+| 1,000 | On | 38.8% | 60.8% | 70.4% |
+| 2,000 | On | 44.2% | 68.2% | 77.2% |
+
+with the filter off, 42 more queries found the right garment in the top 5.
+the gain showed up in the 400 extra queries from the larger benchmark too.
+the new checkpoint is `data/processed/checkpoints/clip_triplet_2000.pt` and
+the two `trained_2000` result files are in
+`data/processed/retrieval_benchmark_500q_5000g/`.
