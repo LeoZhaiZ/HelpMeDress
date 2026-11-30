@@ -763,3 +763,33 @@ the gain showed up in the 400 extra queries from the larger benchmark too.
 the new checkpoint is `data/processed/checkpoints/clip_triplet_2000.pt` and
 the two `trained_2000` result files are in
 `data/processed/retrieval_benchmark_500q_5000g/`.
+
+# November 30 - caching clip features and training on 5000 triplets
+i added `--feature-cache data/cache/clip_vision_features.sqlite3` to the
+trainer. it saves the 768 numbers the frozen encoder produces for each crop.
+every batch still runs the projection, calculates the loss, and updates the
+projection weights. the next run can reuse those 768 numbers for every crop
+it has already seen.
+
+i checked this by rerunning the full 2000-triplet experiment from the warm
+cache. it took 5.9 seconds on cpu, encoded zero images, and reproduced the
+original projection weights exactly.
+
+the 5000-triplet run started from pretrained clip and included all 2000
+triplets from the previous run plus 3000 more. i kept the same hyperparameters
+and 200 tuning triplets. the final tuning loss dropped from 0.0477 to 0.0366.
+the cache now holds 14,622 distinct crop features from the train and tuning
+samples together.
+
+| Training triplets | Category filter | Recall@1 | Recall@5 | Recall@10 |
+| ---: | :--- | ---: | ---: | ---: |
+| 2,000 | Off | 24.2% | 44.8% | 54.8% |
+| 5,000 | Off | 32.6% | 51.4% | 60.2% |
+| 2,000 | On | 44.2% | 68.2% | 77.2% |
+| 5,000 | On | 52.6% | 72.2% | 79.4% |
+
+this was the same 500 cropped queries and 5000 shop items. with the filter
+off, 33 more queries found the right garment in the top 5. i kept the exact
+training selection in `data/processed/deepfashion2_train_triplets_5000_planned.json`,
+the weights in `data/processed/checkpoints/clip_triplet_5000.pt`, and the
+`trained_5000` results in `data/processed/retrieval_benchmark_500q_5000g/`.
