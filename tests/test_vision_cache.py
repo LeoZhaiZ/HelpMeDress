@@ -1,0 +1,79 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import torch
+from PIL import Image
+
+from scripts.train_clip_triplet import encode_triplet_batch
+from src.vision_cache import load_vision_features
+
+
+class TinyEncoder(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.scale = torch.nn.Parameter(torch.ones(3))
+        self.config = SimpleNamespace(hidden_size=3, to_dict=lambda: {"width": 3})
+        self.calls = 0
+
+    def forward(self, pixel_values):
+        self.calls += 1
+        return SimpleNamespace(pooler_output=pixel_values * self.scale)
+
+
+class PixelProcessor:
+    def to_dict(self):
+        return {"mode": "RGB"}
+
+    def __call__(self, images, return_tensors):
+        pixels = [image.getpixel((0, 0)) for image in images]
+        return SimpleNamespace(pixel_values=torch.tensor(pixels, dtype=torch.float32))
+
+
+class VisionCacheTests(unittest.TestCase):
+    def test_reuses_features_and_invalidates_changed_images_and_weights(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = root / "image.png"
+            Image.new("RGB", (2, 2), (10, 20, 30)).save(image)
+            encoder = TinyEncoder()
+
+            def load():
+                return load_vision_features(
+                    [image, image], root / "features.sqlite3", encoder,
+                    PixelProcessor(), torch.device("cpu"), batch_size=2
+                )[image]
+
+            first = load()
+            torch.testing.assert_close(load(), first)
+            self.assertEqual(encoder.calls, 1)
+            self.assertFalse(first.requires_grad)
+
+            original_mtime = image.stat().st_mtime_ns
+            Image.new("RGB", (2, 2), (30, 20, 10)).save(image)
+            os.utime(image, ns=(original_mtime, original_mtime + 1_000_000_000))
+            changed_image = load()
+            self.assertEqual(encoder.calls, 2)
+            torch.testing.assert_close(changed_image, torch.tensor([30., 20., 10.]))
+
+            with torch.no_grad():
+                encoder.scale.mul_(2)
+            torch.testing.assert_close(load(), changed_image * 2)
+            self.assertEqual(encoder.calls, 3)
+
+    def test_projection_can_backpropagate_from_cached_features(self):
+        projection = torch.nn.Linear(3, 2, bias=False)
+        model = SimpleNamespace(visual_projection=projection)
+        batch = {
+            "anchor": [torch.tensor([1., 0., 0.])],
+            "positive": [torch.tensor([0., 2., 0.])],
+            "negative": [torch.tensor([0., 0., 3.])]
+        }
+        embeddings = encode_triplet_batch(
+            torch, torch.nn.functional, model, None, batch, torch.device("cpu")
+        )
+        loss = sum(embedding.sum() for embedding in embeddings)
+        loss.backward()
+        self.assertGreater(projection.weight.grad.abs().sum().item(), 0)
