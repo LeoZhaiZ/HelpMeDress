@@ -23,6 +23,7 @@ class FashionTripletDataset(Dataset):
     ):
         self.project_root = Path(project_root)
         self.transform = transform
+        self.cached_features = None
 
         manifest_path = Path(triplets_path)
         if not manifest_path.is_absolute():
@@ -65,11 +66,10 @@ class FashionTripletDataset(Dataset):
     def __len__(self) -> int:
         return len(self.triplets)
 
-    def _open_image(self, image_path_value: str, role: str, index: int):
-        image_path = Path(image_path_value)
-        if not image_path.is_absolute():
-            image_path = self.project_root / image_path
+    def image_path(self, index: int, role: str) -> Path:
+        return self.project_root / self.triplets[index][role]["image_path"]
 
+    def _open_image(self, image_path: Path, role: str, index: int):
         if not image_path.is_file():
             raise FileNotFoundError(
                 f"Could not find {role} image for triplet {index}: "
@@ -93,18 +93,16 @@ class FashionTripletDataset(Dataset):
     def __getitem__(self, index: int) -> dict:
         triplet = self.triplets[index]
 
-        sample = {
-            role: self._open_image(
-                image_path_value=triplet[role]["image_path"],
-                role=role,
-                index=index
-            )
-            for role in TRIPLET_ROLES
-        }
+        sample = {}
 
         # Keep the IDs in each sample so a bad training example can be traced
         # back to the generated manifest and its source crops.
         for role in TRIPLET_ROLES:
+            path = self.image_path(index, role)
+            if self.cached_features is None:
+                sample[role] = self._open_image(path, role, index)
+            else:
+                sample[role] = self.cached_features[path]
             sample[f"{role}_id"] = triplet[role].get("id")
 
         sample["source_category_id"] = triplet.get("source_category_id")
