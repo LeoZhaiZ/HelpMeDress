@@ -35,6 +35,18 @@ def image_version(path: Path) -> tuple[int, int]:
     return stat.st_size, stat.st_mtime_ns
 
 
+def read_stable_image(path: Path) -> tuple[Image.Image, tuple[int, int]]:
+    """Read pixels from a stable file version, including after cloud downloads."""
+    for _ in range(3):
+        version = image_version(path)
+        with Image.open(path) as source:
+            image = source.convert("RGB")
+        if image_version(path) == version:
+            return image, version
+
+    raise RuntimeError(f"Image kept changing while reading: {path}")
+
+
 def load_vision_features(
     image_paths, cache_path: Path, vision_model, processor, device, batch_size: int
 ) -> dict[Path, torch.Tensor]:
@@ -68,7 +80,7 @@ def load_vision_features(
             if row is not None and len(row[0]) == width * 4:
                 features[path] = torch.frombuffer(bytearray(row[0]), dtype=torch.float32)
             else:
-                missing.append((path, version))
+                missing.append(path)
 
         print(
             f"Frozen feature cache: {len(features)} hits, "
@@ -79,9 +91,13 @@ def load_vision_features(
         for start in range(0, len(missing), batch_size):
             batch = missing[start:start + batch_size]
             images = []
-            for path, _ in batch:
-                with Image.open(path) as image:
-                    images.append(image.convert("RGB"))
+            versions = []
+            for path in batch:
+                # Opening a cloud placeholder can update its metadata. Use
+                # the version from the actual read, rather than the scan.
+                image, version = read_stable_image(path)
+                images.append(image)
+                versions.append(version)
 
             # no_grad leaves ordinary tensors that the projection can use in
             # backpropagation later.
@@ -92,7 +108,7 @@ def load_vision_features(
                 pooled = vision_model(pixel_values=pixels).pooler_output.cpu().float()
 
             rows = []
-            for (path, version), feature in zip(batch, pooled, strict=True):
+            for path, version, feature in zip(batch, versions, pooled, strict=True):
                 if image_version(path) != version:
                     raise RuntimeError(f"Image changed while encoding: {path}")
                 features[path] = feature
