@@ -1,4 +1,4 @@
-"""Smoke-train CLIP's visual projection with fashion triplet loss."""
+"""Train image embeddings on fashion triplets."""
 
 import argparse
 import random
@@ -10,14 +10,20 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.config import CLIP_MODEL_NAME, VIT_MODEL_NAME
+
 TRIPLET_ROLES = ("anchor", "positive", "negative")
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description=(
-            "Train CLIP's visual projection on prepared fashion triplets."
-        )
+        description="Train fashion retrieval embeddings on prepared triplets."
+    )
+    parser.add_argument(
+        "--model",
+        choices=("clip", VIT_MODEL_NAME),
+        default="clip",
+        help="Train CLIP's projection or train ViT-B/16 from scratch."
     )
     parser.add_argument(
         "--train-triplets",
@@ -31,8 +37,7 @@ def parse_args():
     )
     parser.add_argument(
         "--output",
-        default="data/processed/checkpoints/clip_triplet_smoke.pt",
-        help="Where to save the trained visual projection checkpoint."
+        help="Where to save the model's checkpoint (default: model-specific smoke checkpoint)."
     )
     parser.add_argument(
         "--train-limit",
@@ -50,7 +55,7 @@ def parse_args():
         "--batch-size",
         type=int,
         default=4,
-        help="Triplets per batch; CLIP sees three times this many images."
+        help="Triplets per batch, with three images per triplet."
     )
     parser.add_argument(
         "--feature-cache",
@@ -66,7 +71,7 @@ def parse_args():
         "--learning-rate",
         type=float,
         default=1e-4,
-        help="AdamW learning rate for the visual projection."
+        help="AdamW learning rate for trainable weights."
     )
     parser.add_argument(
         "--margin",
@@ -116,6 +121,13 @@ def parse_args():
         parser.error("--learning-rate must be positive.")
     if args.margin < 0:
         parser.error("--margin cannot be negative.")
+    if args.output is None:
+        checkpoint_name = (
+            "clip_triplet_smoke.pt" if args.model == "clip" else "vit_b16_triplet_smoke.pt"
+        )
+        args.output = f"data/processed/checkpoints/{checkpoint_name}"
+    if args.feature_cache and args.model == VIT_MODEL_NAME:
+        parser.error("--feature-cache requires a frozen CLIP backbone.")
     if (
         args.feature_cache
         and resolve_from_project(args.feature_cache).resolve()
@@ -211,7 +223,8 @@ def encode_triplet_batch(torch, functional, model, processor, batch, device):
             images=samples,
             return_tensors="pt"
         ).pixel_values.to(device)
-        image_embeds = model(pixel_values=pixel_values).image_embeds
+        output = model(pixel_values=pixel_values)
+        image_embeds = output if isinstance(output, torch.Tensor) else output.image_embeds
 
     embeddings = functional.normalize(image_embeds, p=2, dim=-1)
     return embeddings.split(batch_size, dim=0)
@@ -242,9 +255,9 @@ def run_epoch(
     is_training = optimizer is not None
     model.train(is_training)
 
-    # The ViT is frozen, so keeping it in evaluation mode makes its output
-    # stable while the projection matrix learns.
-    model.vision_model.eval()
+    # Keep frozen encoder outputs stable while CLIP's projection trains.
+    if not any(parameter.requires_grad for parameter in model.vision_model.parameters()):
+        model.vision_model.eval()
 
     total_loss = 0.0
     total_positive_distance = 0.0
@@ -343,7 +356,6 @@ def main() -> int:
     from torch.utils.data import DataLoader, Subset
     from transformers import CLIPImageProcessor, CLIPVisionModelWithProjection
 
-    from src.config import CLIP_MODEL_NAME
     from src.training_data import FashionTripletDataset
 
     torch.manual_seed(args.seed)
@@ -387,17 +399,24 @@ def main() -> int:
         **loader_settings
     )
 
-    print(f"Loading pretrained model: {CLIP_MODEL_NAME}", flush=True)
-    processor = CLIPImageProcessor.from_pretrained(CLIP_MODEL_NAME)
-    model = CLIPVisionModelWithProjection.from_pretrained(
-        CLIP_MODEL_NAME
-    ).to(device)
-    trainable_parameters, total_parameters = (
-        freeze_everything_except_projection(model)
-    )
+    if args.model == VIT_MODEL_NAME:
+        from src.vit_embedding import ViTB16EmbeddingModel, make_vit_image_processor
+
+        print("Initializing ViT-B/16 from random weights.", flush=True)
+        model = ViTB16EmbeddingModel().to(device)
+        processor = make_vit_image_processor()
+        total_parameters = sum(parameter.numel() for parameter in model.parameters())
+        trainable_parameters = total_parameters
+        training_scope = "backbone and projection"
+    else:
+        print(f"Loading pretrained model: {CLIP_MODEL_NAME}", flush=True)
+        processor = CLIPImageProcessor.from_pretrained(CLIP_MODEL_NAME)
+        model = CLIPVisionModelWithProjection.from_pretrained(CLIP_MODEL_NAME).to(device)
+        trainable_parameters, total_parameters = freeze_everything_except_projection(model)
+        training_scope = "visual projection only"
     print(
         f"Trainable parameters: {trainable_parameters:,}/"
-        f"{total_parameters:,} (visual projection only)",
+        f"{total_parameters:,} ({training_scope})",
         flush=True
     )
 
@@ -423,12 +442,15 @@ def main() -> int:
         print("Training from cached frozen vision features.", flush=True)
 
     optimizer = AdamW(
-        model.visual_projection.parameters(),
+        (parameter for parameter in model.parameters() if parameter.requires_grad),
         lr=args.learning_rate
     )
     initial_projection_weight = (
         model.visual_projection.weight.detach().cpu().clone()
     )
+    if args.model == VIT_MODEL_NAME:
+        patch_weight = model.vision_model.embeddings.patch_embeddings.projection.weight
+        initial_patch_weight = patch_weight.detach().cpu().clone()
 
     baseline_metrics = run_epoch(
         torch=torch,
@@ -478,13 +500,8 @@ def main() -> int:
 
     output_path = resolve_from_project(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    projection_state = {
-        key: value.detach().cpu()
-        for key, value in model.visual_projection.state_dict().items()
-    }
-    torch.save({
-        "model_name": CLIP_MODEL_NAME,
-        "visual_projection_state_dict": projection_state,
+    checkpoint = {
+        "model_name": VIT_MODEL_NAME if args.model == VIT_MODEL_NAME else CLIP_MODEL_NAME,
         "margin": args.margin,
         "learning_rate": args.learning_rate,
         "epochs": args.epochs,
@@ -493,7 +510,21 @@ def main() -> int:
         "baseline_tuning_metrics": baseline_metrics,
         "final_tuning_metrics": final_tuning_metrics,
         "projection_weight_change": projection_weight_change
-    }, output_path)
+    }
+    if args.model == VIT_MODEL_NAME:
+        patch_weight_change = torch.linalg.vector_norm(
+            patch_weight.detach().cpu() - initial_patch_weight
+        ).item()
+        print(f"Backbone patch weight change (L2 norm): {patch_weight_change:.6f}")
+        checkpoint["backbone_patch_weight_change"] = patch_weight_change
+        checkpoint["model_state_dict"] = {
+            key: tensor.detach().cpu() for key, tensor in model.state_dict().items()
+        }
+    else:
+        checkpoint["visual_projection_state_dict"] = {
+            key: tensor.detach().cpu() for key, tensor in model.visual_projection.state_dict().items()
+        }
+    torch.save(checkpoint, output_path)
     print(f"Checkpoint written to: {output_path}")
     return 0
 
