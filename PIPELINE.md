@@ -818,3 +818,27 @@ at rank 1. all three scores went up with the filter on.
 the new checkpoint is `data/processed/checkpoints/clip_triplet_10000.pt`.
 the two `trained_10000` results are in
 `data/processed/retrieval_benchmark_500q_5000g/`.
+
+# November 30 - comparing full uploads to garment crops
+i picked 100 photos from the previous 500-query validation pool with seed 42,
+using one photo per target garment. i searched the same 5000 shop items twice
+for each one, first using the full photo and then the annotated garment crop.
+all three checkpoints used the same queries and the category filter was off.
+
+| Training triplets | Query input | Recall@1 | Recall@5 | Recall@10 |
+| ---: | :--- | ---: | ---: | ---: |
+| 1,000 | Full photo | 12% | 31% | 40% |
+| 1,000 | Garment crop | 20% | 42% | 50% |
+| 5,000 | Full photo | 23% | 47% | 56% |
+| 5,000 | Garment crop | 36% | 60% | 66% |
+| 10,000 | Full photo | 19% | 42% | 51% |
+| 10,000 | Garment crop | 35% | 58% | 68% |
+
+cropping helped across all three checkpoints. the 5000-triplet checkpoint
+had the best Recall@1 and Recall@5 with both inputs. on that checkpoint,
+cropping brought 15 new matches into the top five and moved two old hits
+out, for a net gain of 13. i used the dataset's bounding boxes here, so
+this shows how much a correctly framed crop can help on this sample.
+
+the paired rankings are in
+`data/processed/retrieval_full_vs_crop_100q_5000g.json`.
