@@ -4,7 +4,7 @@ import numpy as np
 from pathlib import Path
 from transformers import CLIPProcessor, CLIPModel
 
-from src.config import CLIP_MODEL_NAME, EMBEDDING_SIZE
+from src.config import CLIP_MODEL_NAME, EMBEDDING_SIZE, VIT_MODEL_NAME
 
 
 def load_visual_projection_checkpoint(
@@ -67,31 +67,45 @@ class EmbeddingService:
     of an image. Similar clothing items should have similar embeddings.
     """
 
-    def __init__(self, checkpoint_path: str | Path | None = None):
-        self.model_name = CLIP_MODEL_NAME
+    def __init__(
+        self,
+        checkpoint_path: str | Path | None = None,
+        model_name: str = CLIP_MODEL_NAME
+    ):
+        self.model_name = model_name
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.checkpoint_path = (
             Path(checkpoint_path) if checkpoint_path is not None else None
         )
         self.checkpoint_metadata = None
 
-        print(f"Loading CLIP model on {self.device}...")
+        if model_name == VIT_MODEL_NAME:
+            from src.vit_embedding import (
+                VIT_EMBEDDING_SIZE, load_vit_checkpoint, make_vit_image_processor
+            )
 
-        self.model = CLIPModel.from_pretrained(self.model_name)
-        if self.checkpoint_path is not None:
-            self.checkpoint_metadata = load_visual_projection_checkpoint(
-                model=self.model,
-                checkpoint_path=self.checkpoint_path,
-                expected_model_name=self.model_name
-            )
-            print(
-                "Loaded trained visual projection from: "
-                f"{self.checkpoint_path}"
-            )
+            if self.checkpoint_path is None:
+                raise ValueError("A trained checkpoint is required for ViT-B/16.")
+            self.model, self.checkpoint_metadata = load_vit_checkpoint(self.checkpoint_path)
+            self.processor = make_vit_image_processor()
+            self.embedding_size = VIT_EMBEDDING_SIZE
+            print(f"Loaded trained ViT-B/16 on {self.device} from: {self.checkpoint_path}")
+        elif model_name == CLIP_MODEL_NAME:
+            self.embedding_size = EMBEDDING_SIZE
+            print(f"Loading CLIP model on {self.device}...")
+            self.model = CLIPModel.from_pretrained(self.model_name)
+            if self.checkpoint_path is not None:
+                self.checkpoint_metadata = load_visual_projection_checkpoint(
+                    model=self.model,
+                    checkpoint_path=self.checkpoint_path,
+                    expected_model_name=self.model_name
+                )
+                print(f"Loaded trained visual projection from: {self.checkpoint_path}")
+            self.processor = CLIPProcessor.from_pretrained(self.model_name)
+        else:
+            raise ValueError(f"Unsupported embedding model: {model_name}")
 
         self.model = self.model.to(self.device)
-        self.processor = CLIPProcessor.from_pretrained(self.model_name)
-
         self.model.eval()
 
     def embed_images(self, images: list[Image.Image]) -> list[list[float]]:
@@ -99,7 +113,7 @@ class EmbeddingService:
         if not images:
             raise ValueError("At least one image is required for embedding.")
 
-        # CLIP expects three-channel RGB images. Converting the whole list here
+        # The image encoders expect RGB images. Converting the whole list here
         # also makes uploads with grayscale or transparent pixels safe to use.
         rgb_images = [image.convert("RGB") for image in images]
 
@@ -108,14 +122,12 @@ class EmbeddingService:
             return_tensors="pt"
         ).to(self.device)
 
-        # Passing the complete batch through CLIP at once is much faster than
-        # running the model separately for every catalog image.
         with torch.inference_mode():
-            image_output = self.model.get_image_features(**inputs)
-
-            # Newer versions of Hugging Face Transformers return
-            # a BaseModelOutputWithPooling instead of the tensor directly.
-        image_features = image_output.pooler_output
+            if self.model_name == VIT_MODEL_NAME:
+                image_features = self.model(pixel_values=inputs.pixel_values)
+            else:
+                image_output = self.model.get_image_features(**inputs)
+                image_features = image_output.pooler_output
 
         embeddings = image_features.cpu().numpy()
 
@@ -135,4 +147,4 @@ class EmbeddingService:
         return self.embed_images([image])[0]
 
     def get_embedding_size(self) -> int:
-        return EMBEDDING_SIZE
+        return self.embedding_size
