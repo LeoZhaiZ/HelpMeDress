@@ -8,3 +8,4 @@ QDRANT_COLLECTION_NAME = "helpmedress_items"
 # CLIP converts each clothing image into a 512-dimensional vector.
 CLIP_MODEL_NAME = "openai/clip-vit-base-patch32"
 EMBEDDING_SIZE = 512
+VIT_MODEL_NAME = "vit-b16-scratch"
