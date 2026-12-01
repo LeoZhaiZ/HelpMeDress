@@ -1,6 +1,10 @@
+from hashlib import sha256
+
 import requests
 import streamlit as st
 from PIL import Image
+
+from garment_crop import crop_attachment, open_photo, select_garment
 
 
 API_BASE_URL = "http://127.0.0.1:8000"
@@ -111,20 +115,38 @@ category_filter = st.selectbox(
 )
 
 if uploaded_file is not None:
-    image = Image.open(uploaded_file)
-    st.image(image, caption="Uploaded image", width=300)
+    photo_bytes = uploaded_file.getvalue()
+    try:
+        image = open_photo(photo_bytes)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        st.error("This photo couldn't be opened. Try another JPG or PNG.")
+        st.stop()
+
+    photo_key = sha256(photo_bytes).hexdigest()
+    mode = st.radio(
+        "Photo to use",
+        ["Whole photo", "Select a garment"],
+        horizontal=True,
+        key=f"photo_input_{photo_key}",
+    )
+    if mode == "Select a garment":
+        st.caption(
+            "Drag a box around the garment. You can also use the arrow keys to "
+            "move the box, Shift + arrows to resize, and Escape to clear it."
+        )
+        crop = select_garment(image, key=f"garment_crop_{photo_key}")
+        if crop is not None:
+            st.image(crop, caption="Crop preview", width=280)
+            attachment = crop_attachment(crop, uploaded_file.name)
+        else:
+            attachment = None
+    else:
+        st.image(image, caption="Uploaded image", width=300)
+        attachment = (uploaded_file.name, photo_bytes, uploaded_file.type)
 
     st.divider()
 
-    if st.button("Find Similar Items"):
-        files = {
-            "file": (
-                uploaded_file.name,
-                uploaded_file.getvalue(),
-                uploaded_file.type
-            )
-        }
-
+    if st.button("Find Similar Items", disabled=attachment is None):
         data = {
             "top_k": top_k
         }
@@ -134,7 +156,7 @@ if uploaded_file is not None:
 
         response = requests.post(
             f"{API_BASE_URL}/search/similar",
-            files=files,
+            files={"file": attachment},
             data=data
         )
 
@@ -163,22 +185,14 @@ if uploaded_file is not None:
         options=["top", "bottom", "shoes", "accessory", "outerwear", "dress"]
     )
 
-    if st.button("Generate Outfit"):
-        files = {
-            "file": (
-                uploaded_file.name,
-                uploaded_file.getvalue(),
-                uploaded_file.type
-            )
-        }
-
+    if st.button("Generate Outfit", disabled=attachment is None):
         data = {
             "anchor_category": anchor_category
         }
 
         response = requests.post(
             f"{API_BASE_URL}/outfit/generate",
-            files=files,
+            files={"file": attachment},
             data=data
         )
 
