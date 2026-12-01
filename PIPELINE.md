@@ -842,3 +842,48 @@ this shows how much a correctly framed crop can help on this sample.
 
 the paired rankings are in
 `data/processed/retrieval_full_vs_crop_100q_5000g.json`.
+
+# December 1 - locking the benchmark and planning 20,000 triplets
+i saved the exact 500 query crops and 5000 shop crops from the earlier runs in
+`data/processed/retrieval_benchmark_500q_5000g/frozen_inputs/development/`.
+a query counts as a hit if at least one shop crop in the top k shares its
+`pair_id` and positive `style` number. im using the unfiltered score as the
+main comparison since the category filter is optional in the app. im keeping
+all 500 queries in the filtered score too, even when the filter removes their
+correct matches.
+
+i also saved another 500 queries and 5000 shop crops under
+`frozen_inputs/reserved/`. they use different validation image ids and pair
+ids from the first set, so i can save them for a final check. training and
+tuning still use crops from the official training split.
+
+the new training list is `data/processed/deepfashion2_train_triplets_20000_planned.json`.
+it includes every triplet from the 5000 and 10000 runs, then fills the rest
+from the remaining training examples with seed 42. im keeping one epoch and
+the same 200 tuning triplets so i can see what the larger sample does.
+
+icloud had offloaded 19,300 of the crops in the plan. i requested those
+files and cached the frozen clip features as the crops came in. when the
+trainer started, all 50,138 distinct train and tuning crops already had
+features saved. tuning loss went from 0.1460 before training to 0.0241
+after, down from 0.0330 at the end of the 10000 run.
+
+| Training triplets | Category filter | Recall@1 | Recall@5 | Recall@10 |
+| ---: | :--- | ---: | ---: | ---: |
+| 0 (pretrained CLIP) | Off | 14.8% | 26.2% | 31.4% |
+| 5,000 | Off | 32.6% | 51.4% | 60.2% |
+| 10,000 | Off | 31.0% | 53.2% | 62.8% |
+| 20,000 | Off | 35.2% | 53.8% | 62.0% |
+| 20,000 | On | 54.4% | 73.6% | 80.4% |
+
+the locked benchmark reproduced the earlier scores. with the category
+filter off, the new model got 21 more queries right at rank 1 and 3 more
+in the top 5 than the 10000 run. on the 100-photo full vs crop subset,
+it got 60% Recall@5 for crops and 40% for full photos. the
+5000 checkpoint got 60% and 47% on those same photos, so im keeping it
+as the demo checkpoint for now.
+
+the new weights are in `data/processed/checkpoints/clip_triplet_20000.pt`.
+i saved the 500-query rankings as `trained_20000` results in the benchmark
+folder and the smaller comparison as
+`data/processed/retrieval_full_vs_crop_100q_5000g_trained_20000.json`.
