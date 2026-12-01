@@ -1,7 +1,7 @@
 fastapi
 uvicorn
 python-multipart
-streamlit
+streamlit>=1.51
 requests
 pillow
 numpy
