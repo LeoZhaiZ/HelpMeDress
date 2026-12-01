@@ -793,3 +793,28 @@ off, 33 more queries found the right garment in the top 5. i kept the exact
 training selection in `data/processed/deepfashion2_train_triplets_5000_planned.json`,
 the weights in `data/processed/checkpoints/clip_triplet_5000.pt`, and the
 `trained_5000` results in `data/processed/retrieval_benchmark_500q_5000g/`.
+
+# November 30 - retrying the 10000-triplet run
+i stopped the first run when it got stuck reading an icloud placeholder.
+i downloaded the selected crops and cached the ones that were already local
+in batches. the retry used the default training manifest with seed 42,
+including 4704 of the 5000 triplets from the previous experiment. when the
+trainer started, it reused 26,049 crop features and encoded 1352 more.
+
+the run did one epoch with the same settings and 200 tuning triplets.
+tuning loss finished at 0.0330, down from 0.0366 for the 5000-triplet run.
+
+| Training triplets | Category filter | Recall@1 | Recall@5 | Recall@10 |
+| ---: | :--- | ---: | ---: | ---: |
+| 5,000 | Off | 32.6% | 51.4% | 60.2% |
+| 10,000 | Off | 31.0% | 53.2% | 62.8% |
+| 5,000 | On | 52.6% | 72.2% | 79.4% |
+| 10,000 | On | 54.4% | 73.4% | 79.6% |
+
+this was the same 500 cropped queries and 5000 shop items. with the filter
+off, 9 more queries found an exact match in the top 5, but 8 fewer got it
+at rank 1. all three scores went up with the filter on.
+
+the new checkpoint is `data/processed/checkpoints/clip_triplet_10000.pt`.
+the two `trained_10000` results are in
+`data/processed/retrieval_benchmark_500q_5000g/`.
