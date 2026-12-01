@@ -1,4 +1,4 @@
-"""Evaluate pretrained or projection-trained CLIP retrieval."""
+"""Evaluate garment retrieval embeddings on DeepFashion2."""
 
 import argparse
 import json
@@ -15,13 +15,19 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.prepare_deepfashion2 import crop_box, item_annotations
-from src.config import CLIP_MODEL_NAME
+from src.config import CLIP_MODEL_NAME, VIT_MODEL_NAME
 from src.embed import EmbeddingService
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Measure CLIP retrieval on DeepFashion2."
+        description="Measure garment retrieval on DeepFashion2."
+    )
+    parser.add_argument(
+        "--model",
+        choices=("clip", VIT_MODEL_NAME),
+        default="clip",
+        help="Evaluate CLIP or a ViT-B/16 checkpoint trained from scratch."
     )
     parser.add_argument(
         "--dataset-root",
@@ -58,9 +64,7 @@ def parse_args():
     )
     parser.add_argument(
         "--checkpoint",
-        help=(
-            "Optional projection checkpoint made by train_clip_triplet.py."
-        )
+        help="Checkpoint made by train_clip_triplet.py (optional for CLIP)."
     )
     parser.add_argument(
         "--output",
@@ -87,6 +91,8 @@ def parse_args():
         parser.error("--batch-size must be greater than zero.")
     if args.grid_count < 0:
         parser.error("--grid-count cannot be negative.")
+    if args.model == VIT_MODEL_NAME and not args.checkpoint:
+        parser.error("--checkpoint is required with --model vit-b16-scratch.")
 
     return args
 
@@ -527,7 +533,10 @@ def main() -> int:
         if args.checkpoint
         else None
     )
-    trained_suffix = "_trained" if checkpoint_path is not None else ""
+    if args.model == VIT_MODEL_NAME:
+        trained_suffix = "_vit_b16"
+    else:
+        trained_suffix = "_trained" if checkpoint_path is not None else ""
     category_suffix = "_category_filtered" if args.category_filter else ""
     result_suffix = f"{trained_suffix}{category_suffix}"
     output_path = resolve_from_project(
@@ -562,7 +571,8 @@ def main() -> int:
 
     try:
         embedding_service = EmbeddingService(
-            checkpoint_path=checkpoint_path
+            checkpoint_path=checkpoint_path,
+            model_name=VIT_MODEL_NAME if args.model == VIT_MODEL_NAME else CLIP_MODEL_NAME
         )
     except (FileNotFoundError, ValueError) as error:
         print(f"Could not load embedding model: {error}")
@@ -601,7 +611,8 @@ def main() -> int:
     )
 
     results = {
-        "model": CLIP_MODEL_NAME,
+        "model": embedding_service.model_name,
+        "embedding_size": embedding_service.get_embedding_size(),
         "checkpoint": (
             str(checkpoint_path) if checkpoint_path is not None else None
         ),
@@ -623,11 +634,10 @@ def main() -> int:
         json.dump(results, file, indent=2)
         file.write("\n")
 
-    evaluation_label = (
-        "Projection-trained CLIP"
-        if checkpoint_path is not None
-        else "Pretrained CLIP"
-    )
+    if args.model == VIT_MODEL_NAME:
+        evaluation_label = "ViT-B/16 trained from scratch"
+    else:
+        evaluation_label = "Projection-trained CLIP" if checkpoint_path else "Pretrained CLIP"
     print(f"\n{evaluation_label} retrieval evaluation")
     if checkpoint_path is not None:
         print(f"Checkpoint: {checkpoint_path}")
