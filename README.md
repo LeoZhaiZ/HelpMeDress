@@ -200,6 +200,10 @@ source venv/bin/activate
 streamlit run frontend/app.py
 ```
 
+After uploading a photo, choose **Select a garment** and draw a box around
+the item. Check the crop preview before searching or generating an outfit.
+Choose **Whole photo** to send the original upload.
+
 ## Current Retrieval Flow
 
 ```text
@@ -209,6 +213,7 @@ Catalog image
   -> Qdrant vector + metadata payload
 
 Uploaded query image
+  -> optional manual garment crop
   -> CLIP embedding
   -> optional category filter
   -> Qdrant cosine-similarity search
