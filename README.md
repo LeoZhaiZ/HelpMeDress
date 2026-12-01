@@ -40,8 +40,8 @@ python scripts/train_clip_triplet.py
 The default run uses 64 training triplets and 32 tuning triplets. Increase
 `--train-limit` and `--tuning-limit` only after this small run succeeds.
 
-To reproduce the 1,000-triplet checkpoint used in the app setup below, keep
-the default seed and one epoch and run the trainer with these settings.
+To reproduce the earlier 1,000-triplet run, keep the default seed and one
+epoch and run the trainer with these settings.
 
 ```bash
 python scripts/train_clip_triplet.py \
@@ -68,7 +68,24 @@ python scripts/evaluate_retrieval.py \
 Checkpoint runs write to separate `_trained` result and grid paths by default,
 so the original baseline measurements are not overwritten.
 
-## Quick Start
+## Run the local demo
+
+Open Docker Desktop, then run this from the project root:
+
+```bash
+bash scripts/run_demo.sh
+```
+
+Open [HelpMeDress](http://127.0.0.1:8503) once Streamlit prints its URL.
+The launcher uses `~/.venvs/HelpMeDress/bin/python`, the 5,000-triplet
+checkpoint, and its existing Qdrant collection. If you need to set up the
+environment or index the catalog, follow the manual steps below. For a
+different virtual environment, set `HELPMEDRESS_PYTHON` to its Python path.
+
+Press `Ctrl+C` in the launcher terminal to stop the API and Streamlit. Qdrant
+keeps running with the catalog ready for the next launch.
+
+## Manual setup
 
 Run all commands from the project root.
 
@@ -160,11 +177,11 @@ POST /search/similar
 POST /outfit/generate
 ```
 
-To run the app with the 1,000-triplet checkpoint, start Qdrant and run the
+To run the demo with the 5,000-triplet checkpoint, start Qdrant and run the
 following commands in the same terminal.
 
 ```bash
-export HELPMEDRESS_CLIP_CHECKPOINT=data/processed/checkpoints/clip_triplet_1000.pt
+export HELPMEDRESS_CLIP_CHECKPOINT=data/processed/checkpoints/clip_triplet_5000.pt
 python scripts/batch_ingest.py \
   --metadata data/processed/deepfashion2_validation_shop_metadata.json
 uvicorn src.api:app --reload
@@ -177,10 +194,11 @@ gets its own collection, so you can switch back to the pretrained catalog with
 which collection the API is searching.
 
 If you already prepared the DeepFashion2 training crops, you can add 500
-distinct shop garments to that demo catalog.
+distinct shop garments to the same collection. Run these commands with the
+same checkpoint setting.
 
 ```bash
-export HELPMEDRESS_CLIP_CHECKPOINT=data/processed/checkpoints/clip_triplet_1000.pt
+export HELPMEDRESS_CLIP_CHECKPOINT=data/processed/checkpoints/clip_triplet_5000.pt
 python scripts/build_shop_catalog.py
 python scripts/validate_catalog.py \
   --metadata data/processed/deepfashion2_demo_shop_catalog.json

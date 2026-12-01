@@ -1,3 +1,4 @@
+import os
 from hashlib import sha256
 
 import requests
@@ -7,7 +8,7 @@ from PIL import Image
 from garment_crop import crop_attachment, open_photo, select_garment
 
 
-API_BASE_URL = "http://127.0.0.1:8000"
+API_BASE_URL = os.environ.get("HELPMEDRESS_API_URL", "http://127.0.0.1:8000")
 
 
 def display_item_card(item: dict):
