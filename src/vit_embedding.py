@@ -1,0 +1,55 @@
+"""ViT-B/16 garment embeddings with randomly initialized weights."""
+
+from pathlib import Path
+
+import torch
+from transformers import ViTConfig, ViTImageProcessor, ViTModel
+
+from src.config import VIT_MODEL_NAME
+
+
+VIT_IMAGE_SIZE = 224
+VIT_EMBEDDING_SIZE = 256
+
+
+class ViTB16EmbeddingModel(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        config = ViTConfig(
+            image_size=VIT_IMAGE_SIZE,
+            patch_size=16,
+            hidden_size=768,
+            num_hidden_layers=12,
+            num_attention_heads=12,
+            intermediate_size=3072,
+        )
+        self.vision_model = ViTModel(config, add_pooling_layer=False)
+        self.visual_projection = torch.nn.Linear(
+            config.hidden_size, VIT_EMBEDDING_SIZE, bias=False
+        )
+
+    def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
+        hidden_states = self.vision_model(pixel_values=pixel_values).last_hidden_state
+        return self.visual_projection(hidden_states[:, 0])
+
+
+def make_vit_image_processor():
+    """Use the same input size and pixel preprocessing in training and search."""
+    return ViTImageProcessor(size={"height": VIT_IMAGE_SIZE, "width": VIT_IMAGE_SIZE})
+
+
+def load_vit_checkpoint(checkpoint_path: Path) -> tuple[ViTB16EmbeddingModel, dict]:
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    if not isinstance(checkpoint, dict) or checkpoint.get("model_name") != VIT_MODEL_NAME:
+        raise ValueError("Checkpoint model does not match ViT-B/16 from scratch.")
+
+    state = checkpoint.pop("model_state_dict", None)
+    if not isinstance(state, dict):
+        raise ValueError("ViT-B/16 checkpoint is missing model_state_dict.")
+
+    model = ViTB16EmbeddingModel()
+    try:
+        model.load_state_dict(state, strict=True)
+    except RuntimeError as error:
+        raise ValueError("Checkpoint weights do not match the ViT-B/16 model.") from error
+    return model, checkpoint
