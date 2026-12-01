@@ -887,3 +887,39 @@ the new weights are in `data/processed/checkpoints/clip_triplet_20000.pt`.
 i saved the 500-query rankings as `trained_20000` results in the benchmark
 folder and the smaller comparison as
 `data/processed/retrieval_full_vs_crop_100q_5000g_trained_20000.json`.
+
+# December 1 - trying a 256-dimensional ViT-B/16 from scratch
+i added `--model vit-b16-scratch` to the triplet trainer. this model starts
+from random weights. it splits each resized image into 16 x 16 pixel patches
+and uses the transformer's summary token to make a 256-number embedding.
+triplet loss now updates the backbone and the projection together. that
+means the image features change every time the weights change, so this run
+has to encode the images again as it trains.
+
+i first ran 64 triplets on cpu to make sure it could train and save a
+checkpoint. the patch weights and the projection both changed. i then used
+the same trainer for a 1000-triplet pilot on the mac gpu.
+
+```bash
+python scripts/train_clip_triplet.py --model vit-b16-scratch --device mps \
+  --train-triplets data/processed/deepfashion2_train_triplets_20000_planned.json \
+  --train-limit 1000 --tuning-limit 200 \
+  --output data/processed/checkpoints/vit_b16_triplet_1000.pt
+```
+
+the model trained and reloaded, but this first recipe grouped the images too
+closely. on the same 200 tuning triplets, the mean cosine distance was 0.0497
+for the matching photos and 0.0499 for the wrong ones. tuning loss went up
+from 0.1765 to 0.1998.
+
+i ran `evaluate_retrieval.py --model vit-b16-scratch` with the new checkpoint
+on the locked 500 queries and 5000 shop crops with the filter off.
+
+| Model | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| Pretrained CLIP | 14.8% | 26.2% | 31.4% |
+| ViT-B/16 from scratch, 1,000 triplets | 2.2% | 3.6% | 5.8% |
+
+the checkpoint and `vit_b16_scratch_1000_all_categories.json` are saved as
+the baseline for the scratch runs. i want to fix how the embeddings learn to
+separate the right and wrong items before spending time on a larger run.
