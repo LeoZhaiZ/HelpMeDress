@@ -80,6 +80,12 @@ def parse_args():
         help="Required cosine-distance gap between positive and negative."
     )
     parser.add_argument(
+        "--negative-mining",
+        choices=("manifest", "in-batch"),
+        default="manifest",
+        help="Use the prepared negative or mine the closest valid shop crop in the batch."
+    )
+    parser.add_argument(
         "--seed",
         type=int,
         default=42,
@@ -165,7 +171,49 @@ def collate_triplets(samples: list[dict]) -> dict[str, list]:
             sample[f"{role}_id"]
             for sample in samples
         ]
+        batch[f"{role}_group_id"] = [sample.get(f"{role}_group_id") for sample in samples]
+    batch["source_category_id"] = [sample.get("source_category_id") for sample in samples]
     return batch
+
+
+def validate_mining_labels(triplets: list[dict], indexes: list[int]) -> None:
+    """Check that every selected triplet has a known positive and a valid fallback negative."""
+    for index in indexes:
+        triplet = triplets[index]
+        category = triplet.get("source_category_id")
+        items = [triplet[role] for role in TRIPLET_ROLES]
+        groups = [item.get("item_group_id") for item in items]
+        if not all(isinstance(group, str) and group.strip() for group in groups):
+            raise ValueError(f"Training triplet {index} needs garment group IDs for in-batch mining.")
+        anchor_group, positive_group, negative_group = groups
+        if anchor_group != positive_group or anchor_group == negative_group:
+            raise ValueError(f"Training triplet {index} has inconsistent garment group IDs.")
+        if type(category) is not int or not all(
+            item.get("source_category_id") == category for item in items
+        ):
+            raise ValueError(f"Training triplet {index} needs matching source category IDs.")
+
+
+def choose_in_batch_negatives(torch, anchor, positive, negative, batch):
+    """Choose the most similar same-category shop crop with a different identity."""
+    candidates = torch.cat((negative, positive))
+    candidate_groups = batch["negative_group_id"] + batch["positive_group_id"]
+    categories = batch["source_category_id"]
+    allowed = torch.tensor([
+        [group != other_group and category == other_category
+         for other_group, other_category in zip(candidate_groups, categories * 2)]
+        for group, category in zip(batch["anchor_group_id"], categories)
+    ], device=anchor.device, dtype=torch.bool)
+
+    with torch.no_grad():
+        similarities = anchor @ candidates.T
+        best_similarity, best_index = similarities.masked_fill(~allowed, -torch.inf).max(dim=1)
+        original_index = torch.arange(len(anchor), device=anchor.device)
+        # Keep the manifest choice if another crop ties it or no closer crop exists.
+        selected = torch.where(best_similarity > similarities.diagonal(), best_index, original_index)
+        replaced = (selected != original_index).sum().item()
+
+    return candidates.index_select(0, selected), replaced
 
 
 def choose_device(torch, requested_device: str):
@@ -249,7 +297,8 @@ def run_epoch(
     device,
     margin: float,
     optimizer=None,
-    log_every: int = 5
+    log_every: int = 5,
+    mine_negatives: bool = False,
 ) -> dict[str, float]:
     """Train when an optimizer is provided; otherwise only measure loss."""
     is_training = optimizer is not None
@@ -263,6 +312,7 @@ def run_epoch(
     total_positive_distance = 0.0
     total_negative_distance = 0.0
     total_active_triplets = 0
+    total_replacements = 0
     total_triplets = 0
 
     for batch_number, batch in enumerate(loader, start=1):
@@ -280,6 +330,11 @@ def run_epoch(
                 batch=batch,
                 device=device
             )
+            if mine_negatives:
+                negative, replaced = choose_in_batch_negatives(
+                    torch, anchor, positive, negative, batch
+                )
+                total_replacements += replaced
             loss, positive_distances, negative_distances, losses = (
                 cosine_triplet_loss(
                     torch=torch,
@@ -317,13 +372,16 @@ def run_epoch(
                 flush=True
             )
 
-    return {
+    metrics = {
         "loss": total_loss / total_triplets,
         "positive_distance": total_positive_distance / total_triplets,
         "negative_distance": total_negative_distance / total_triplets,
         "active_triplet_fraction": total_active_triplets / total_triplets,
         "triplets": total_triplets
     }
+    if mine_negatives:
+        metrics["negative_replacement_fraction"] = total_replacements / total_triplets
+    return metrics
 
 
 def print_metrics(label: str, metrics: dict[str, float]):
@@ -342,6 +400,8 @@ def print_metrics(label: str, metrics: dict[str, float]):
         "  Triplets still violating the margin: "
         f"{metrics['active_triplet_fraction']:.1%}"
     )
+    if "negative_replacement_fraction" in metrics:
+        print(f"  Negatives replaced from the batch: {metrics['negative_replacement_fraction']:.1%}")
 
 
 def main() -> int:
@@ -379,6 +439,9 @@ def main() -> int:
         args.tuning_limit,
         args.seed + 1
     )
+    mine_negatives = args.negative_mining == "in-batch"
+    if mine_negatives:
+        validate_mining_labels(training_dataset.triplets, training_indexes)
 
     generator = torch.Generator().manual_seed(args.seed)
     loader_settings = {
@@ -462,6 +525,8 @@ def main() -> int:
         margin=args.margin
     )
     print_metrics("Tuning metrics before training", baseline_metrics)
+    if mine_negatives:
+        print("Mining same-category negatives during training. Tuning uses fixed triplets.")
 
     training_metrics = None
     for epoch in range(1, args.epochs + 1):
@@ -475,7 +540,8 @@ def main() -> int:
             device=device,
             margin=args.margin,
             optimizer=optimizer,
-            log_every=args.log_every
+            log_every=args.log_every,
+            mine_negatives=mine_negatives,
         )
         print_metrics("Training metrics", training_metrics)
 
@@ -511,6 +577,8 @@ def main() -> int:
         "final_tuning_metrics": final_tuning_metrics,
         "projection_weight_change": projection_weight_change
     }
+    if mine_negatives:
+        checkpoint["negative_mining"] = args.negative_mining
     if args.model == VIT_MODEL_NAME:
         patch_weight_change = torch.linalg.vector_norm(
             patch_weight.detach().cpu() - initial_patch_weight
