@@ -70,7 +70,9 @@ class EmbeddingService:
     def __init__(
         self,
         checkpoint_path: str | Path | None = None,
-        model_name: str = CLIP_MODEL_NAME
+        model_name: str = CLIP_MODEL_NAME,
+        *,
+        untrained_seed: int | None = None
     ):
         self.model_name = model_name
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -79,17 +81,33 @@ class EmbeddingService:
         )
         self.checkpoint_metadata = None
 
+        if untrained_seed is not None and (
+            model_name != VIT_MODEL_NAME or self.checkpoint_path is not None
+        ):
+            raise ValueError("An untrained seed requires ViT-B/16 without a checkpoint.")
+
         if model_name == VIT_MODEL_NAME:
             from src.vit_embedding import (
-                VIT_EMBEDDING_SIZE, load_vit_checkpoint, make_vit_image_processor
+                VIT_EMBEDDING_SIZE,
+                ViTB16EmbeddingModel,
+                load_vit_checkpoint,
+                make_vit_image_processor,
             )
 
-            if self.checkpoint_path is None:
-                raise ValueError("A trained checkpoint is required for ViT-B/16.")
-            self.model, self.checkpoint_metadata = load_vit_checkpoint(self.checkpoint_path)
+            if untrained_seed is not None:
+                # Seed the same CPU initialization as the trainer without changing
+                # the caller's random state or touching GPU generators.
+                with torch.random.fork_rng(devices=[]):
+                    torch.random.default_generator.manual_seed(untrained_seed)
+                    self.model = ViTB16EmbeddingModel()
+                print(f"Initialized untrained ViT-B/16 with seed {untrained_seed}.")
+            elif self.checkpoint_path is not None:
+                self.model, self.checkpoint_metadata = load_vit_checkpoint(self.checkpoint_path)
+                print(f"Loaded trained ViT-B/16 on {self.device} from: {self.checkpoint_path}")
+            else:
+                raise ValueError("ViT-B/16 requires a checkpoint or an untrained seed.")
             self.processor = make_vit_image_processor()
             self.embedding_size = VIT_EMBEDDING_SIZE
-            print(f"Loaded trained ViT-B/16 on {self.device} from: {self.checkpoint_path}")
         elif model_name == CLIP_MODEL_NAME:
             self.embedding_size = EMBEDDING_SIZE
             print(f"Loading CLIP model on {self.device}...")
