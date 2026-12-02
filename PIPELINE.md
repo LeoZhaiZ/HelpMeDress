@@ -923,3 +923,27 @@ on the locked 500 queries and 5000 shop crops with the filter off.
 the checkpoint and `vit_b16_scratch_1000_all_categories.json` are saved as
 the baseline for the scratch runs. i want to fix how the embeddings learn to
 separate the right and wrong items before spending time on a larger run.
+
+# December 1 - checking the starting weights and trying smaller updates
+i added `--untrained-seed 42` to the ViT evaluation so i could measure how
+it ranks garments before training. i checked that those weights are exactly
+the ones the trainer starts with. i also ran the same 1000 triplets and one
+epoch again, this time with `--learning-rate 1e-5` instead of `1e-4`. both
+runs started with a tuning loss of 0.1765 on the same 200 tuning triplets.
+
+| ViT-B/16 run | Tuning loss | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: | ---: |
+| Untrained, seed 42 | 0.1765 | 1.2% | 3.4% | 5.8% |
+| 1000 triplets, learning rate `1e-4` | 0.1998 | 2.2% | 3.6% | 5.8% |
+| 1000 triplets, learning rate `1e-5` | 0.1254 | 0.6% | 2.2% | 3.4% |
+
+all three rows used the same 500 queries and 5000 shop crops with the filter
+off. the first run moved one more query into the top five overall, from 17
+hits to 18. the smaller steps helped the loss on individual tuning triplets,
+but that model only got 11 top-five hits against the full shop gallery.
+im treating both as pilot runs and using retrieval scores to judge whether
+the next training recipe is ready to scale.
+
+the new checkpoint is `data/processed/checkpoints/vit_b16_triplet_1000_lr_1e-5.pt`.
+both reports are in `data/processed/retrieval_benchmark_500q_5000g/`, with
+`untrained_seed_42` and `1000_lr_1e-5` in their filenames.
