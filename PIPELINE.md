@@ -947,3 +947,39 @@ the next training recipe is ready to scale.
 the new checkpoint is `data/processed/checkpoints/vit_b16_triplet_1000_lr_1e-5.pt`.
 both reports are in `data/processed/retrieval_benchmark_500q_5000g/`, with
 `untrained_seed_42` and `1000_lr_1e-5` in their filenames.
+
+# December 1 - looking for harder negatives within each batch
+the smaller steps made the loss look better on the prepared triplets, but
+the ranking was worse. i tried `--negative-mining in-batch` to give each
+query a few other shop crops to compete against while it trains. each anchor
+keeps its original positive and picks the most similar shop crop from the
+batch that has the same category and a different `item_group_id`. the
+original negative is in the pool, so an anchor can still use it if its the
+closest choice or there isnt another eligible crop.
+
+im using the same 1000 training triplets, seed 42, batch size 4, margin 0.2,
+learning rate `1e-5`, and one epoch. i kept the same 200 fixed tuning triplets
+so i can compare tuning loss directly with the earlier runs.
+
+```bash
+python scripts/train_clip_triplet.py --model vit-b16-scratch --device mps \
+  --train-triplets data/processed/deepfashion2_train_triplets_20000_planned.json \
+  --train-limit 1000 --tuning-limit 200 --batch-size 4 --seed 42 --epochs 1 \
+  --learning-rate 1e-5 --negative-mining in-batch --log-every 25 \
+  --output data/processed/checkpoints/vit_b16_triplet_1000_in_batch_lr_1e-5.pt
+```
+
+out of 1000 anchors, 322 had another eligible shop crop in the batch. the
+model picked a closer negative for 236 anchors. tuning loss went from
+0.1254 with fixed negatives to 0.1229 with in-batch negatives.
+
+| ViT-B/16 run | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| Untrained, seed 42 | 1.2% | 3.4% | 5.8% |
+| Fixed negatives, 1000 triplets at `1e-5` | 0.6% | 2.2% | 3.4% |
+| In-batch negatives, 1000 triplets at `1e-5` | 1.2% | 2.2% | 4.4% |
+
+this used the locked 500 queries and 5000 shop crops with the filter off.
+the hardest negatives helped at ranks 1 and 10, but the top 5 still had
+11 hits, compared with 17 before training. the per-query results are in
+`data/processed/retrieval_benchmark_500q_5000g/vit_b16_scratch_1000_in_batch_lr_1e-5_all_categories.json`.
