@@ -104,6 +104,7 @@ class FashionTripletDataset(Dataset):
             else:
                 sample[role] = self.cached_features[path]
             sample[f"{role}_id"] = triplet[role].get("id")
+            sample[f"{role}_group_id"] = triplet[role].get("item_group_id")
 
         sample["source_category_id"] = triplet.get("source_category_id")
         sample["source_category"] = triplet.get("source_category")
