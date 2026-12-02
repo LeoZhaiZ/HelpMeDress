@@ -27,7 +27,7 @@ def parse_args():
         "--model",
         choices=("clip", VIT_MODEL_NAME),
         default="clip",
-        help="Evaluate CLIP or a ViT-B/16 checkpoint trained from scratch."
+        help="Evaluate CLIP or the ViT-B/16 model."
     )
     parser.add_argument(
         "--dataset-root",
@@ -62,9 +62,15 @@ def parse_args():
         action="store_true",
         help="Compare each query only with gallery items in its category."
     )
-    parser.add_argument(
+    weights = parser.add_mutually_exclusive_group()
+    weights.add_argument(
         "--checkpoint",
         help="Checkpoint made by train_clip_triplet.py (optional for CLIP)."
+    )
+    weights.add_argument(
+        "--untrained-seed",
+        type=int,
+        help="Evaluate ViT-B/16 with seeded random weights before training."
     )
     parser.add_argument(
         "--output",
@@ -91,8 +97,10 @@ def parse_args():
         parser.error("--batch-size must be greater than zero.")
     if args.grid_count < 0:
         parser.error("--grid-count cannot be negative.")
-    if args.model == VIT_MODEL_NAME and not args.checkpoint:
-        parser.error("--checkpoint is required with --model vit-b16-scratch.")
+    if args.untrained_seed is not None and args.model != VIT_MODEL_NAME:
+        parser.error("--untrained-seed is only available with --model vit-b16-scratch.")
+    if args.model == VIT_MODEL_NAME and not args.checkpoint and args.untrained_seed is None:
+        parser.error("Choose --checkpoint or --untrained-seed for ViT-B/16.")
 
     return args
 
@@ -533,7 +541,9 @@ def main() -> int:
         if args.checkpoint
         else None
     )
-    if args.model == VIT_MODEL_NAME:
+    if args.untrained_seed is not None:
+        trained_suffix = f"_vit_b16_untrained_seed_{args.untrained_seed}"
+    elif args.model == VIT_MODEL_NAME:
         trained_suffix = "_vit_b16"
     else:
         trained_suffix = "_trained" if checkpoint_path is not None else ""
@@ -572,7 +582,8 @@ def main() -> int:
     try:
         embedding_service = EmbeddingService(
             checkpoint_path=checkpoint_path,
-            model_name=VIT_MODEL_NAME if args.model == VIT_MODEL_NAME else CLIP_MODEL_NAME
+            model_name=VIT_MODEL_NAME if args.model == VIT_MODEL_NAME else CLIP_MODEL_NAME,
+            untrained_seed=args.untrained_seed,
         )
     except (FileNotFoundError, ValueError) as error:
         print(f"Could not load embedding model: {error}")
@@ -628,13 +639,17 @@ def main() -> int:
         "recall_at_10": recall[10],
         "queries": query_results
     }
+    if args.untrained_seed is not None:
+        results["untrained_seed"] = args.untrained_seed
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8") as file:
         json.dump(results, file, indent=2)
         file.write("\n")
 
-    if args.model == VIT_MODEL_NAME:
+    if args.untrained_seed is not None:
+        evaluation_label = f"Untrained ViT-B/16 (seed {args.untrained_seed})"
+    elif args.model == VIT_MODEL_NAME:
         evaluation_label = "ViT-B/16 trained from scratch"
     else:
         evaluation_label = "Projection-trained CLIP" if checkpoint_path else "Pretrained CLIP"
