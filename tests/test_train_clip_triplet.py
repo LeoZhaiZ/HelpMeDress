@@ -3,6 +3,7 @@ import unittest
 import torch
 
 from scripts.train_clip_triplet import (
+    CategoryBatchSampler,
     choose_in_batch_negatives,
     choose_subset_indexes,
     collate_triplets,
@@ -11,6 +12,28 @@ from scripts.train_clip_triplet import (
 
 
 class TrainClipTripletTests(unittest.TestCase):
+    def test_category_batches_preserve_examples_and_shuffle_reproducibly(self):
+        categories = [1] * 9 + [2] * 5 + [3] * 2
+        sampler = CategoryBatchSampler(categories, batch_size=4, seed=42)
+        replica = CategoryBatchSampler(categories, batch_size=4, seed=42)
+
+        first = list(sampler)
+        self.assertEqual(first, list(replica))
+        self.assertEqual(len(first), len(sampler))
+        self.assertEqual(sorted(index for batch in first for index in batch), list(range(16)))
+        same_category_batches = sum(
+            len({categories[index] for index in batch}) == 1 for batch in first
+        )
+        self.assertEqual(same_category_batches, 3)
+
+        second = list(sampler)
+        self.assertEqual(second, list(replica))
+        self.assertNotEqual(second, first)
+
+    def test_category_batches_keep_leftover_examples(self):
+        sampler = CategoryBatchSampler([1, 1, 1, 2, 2], batch_size=4, seed=42)
+        self.assertEqual(sorted(map(len, sampler)), [1, 4])
+
     def test_subset_is_limited_and_repeatable(self):
         first = choose_subset_indexes(length=100, limit=10, seed=7)
         second = choose_subset_indexes(length=100, limit=10, seed=7)

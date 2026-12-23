@@ -3,6 +3,7 @@
 import argparse
 import random
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 
@@ -86,6 +87,11 @@ def parse_args():
         help="Use the prepared negative or mine the closest valid shop crop in the batch."
     )
     parser.add_argument(
+        "--batch-by-category",
+        action="store_true",
+        help="Group training triplets by garment category, mixing only leftover examples."
+    )
+    parser.add_argument(
         "--seed",
         type=int,
         default=42,
@@ -158,6 +164,45 @@ def choose_subset_indexes(length: int, limit: int, seed: int) -> list[int]:
 
     random_generator = random.Random(seed)
     return sorted(random_generator.sample(range(length), limit))
+
+
+class CategoryBatchSampler:
+    """Shuffle within categories and use every selected triplet once per epoch."""
+
+    def __init__(self, categories: list[int], batch_size: int, seed: int):
+        self.indexes_by_category = defaultdict(list)
+        for index, category in enumerate(categories):
+            if type(category) is not int:
+                raise ValueError("Category batching requires source category IDs for training triplets.")
+            self.indexes_by_category[category].append(index)
+        self.count = len(categories)
+        self.batch_size = batch_size
+        self.random = random.Random(seed)
+
+    def __iter__(self):
+        batches = []
+        tails = []
+        for indexes in self.indexes_by_category.values():
+            shuffled = indexes.copy()
+            self.random.shuffle(shuffled)
+            full_count = len(shuffled) - len(shuffled) % self.batch_size
+            batches.extend(
+                shuffled[start:start + self.batch_size]
+                for start in range(0, full_count, self.batch_size)
+            )
+            tails.append(shuffled[full_count:])
+
+        self.random.shuffle(tails)
+        leftovers = [index for tail in tails for index in tail]
+        batches.extend(
+            leftovers[start:start + self.batch_size]
+            for start in range(0, len(leftovers), self.batch_size)
+        )
+        self.random.shuffle(batches)
+        return iter(batches)
+
+    def __len__(self) -> int:
+        return (self.count + self.batch_size - 1) // self.batch_size
 
 
 def collate_triplets(samples: list[dict]) -> dict[str, list]:
@@ -445,19 +490,33 @@ def main() -> int:
 
     generator = torch.Generator().manual_seed(args.seed)
     loader_settings = {
-        "batch_size": args.batch_size,
         "num_workers": args.num_workers,
         "collate_fn": collate_triplets,
         "pin_memory": device.type == "cuda"
     }
-    training_loader = DataLoader(
-        Subset(training_dataset, training_indexes),
-        shuffle=True,
-        generator=generator,
-        **loader_settings
-    )
+    training_subset = Subset(training_dataset, training_indexes)
+    if args.batch_by_category:
+        categories = [
+            training_dataset.triplets[index].get("source_category_id")
+            for index in training_indexes
+        ]
+        training_loader = DataLoader(
+            training_subset,
+            batch_sampler=CategoryBatchSampler(categories, args.batch_size, args.seed),
+            generator=generator,
+            **loader_settings
+        )
+    else:
+        training_loader = DataLoader(
+            training_subset,
+            batch_size=args.batch_size,
+            shuffle=True,
+            generator=generator,
+            **loader_settings
+        )
     tuning_loader = DataLoader(
         Subset(tuning_dataset, tuning_indexes),
+        batch_size=args.batch_size,
         shuffle=False,
         **loader_settings
     )
@@ -527,6 +586,8 @@ def main() -> int:
     print_metrics("Tuning metrics before training", baseline_metrics)
     if mine_negatives:
         print("Mining same-category negatives during training. Tuning uses fixed triplets.")
+    if args.batch_by_category:
+        print("Grouping training triplets by garment category.")
 
     training_metrics = None
     for epoch in range(1, args.epochs + 1):
@@ -579,6 +640,8 @@ def main() -> int:
     }
     if mine_negatives:
         checkpoint["negative_mining"] = args.negative_mining
+    if args.batch_by_category:
+        checkpoint["batch_by_category"] = True
     if args.model == VIT_MODEL_NAME:
         patch_weight_change = torch.linalg.vector_norm(
             patch_weight.detach().cpu() - initial_patch_weight

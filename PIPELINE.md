@@ -983,3 +983,28 @@ this used the locked 500 queries and 5000 shop crops with the filter off.
 the hardest negatives helped at ranks 1 and 10, but the top 5 still had
 11 hits, compared with 17 before training. the per-query results are in
 `data/processed/retrieval_benchmark_500q_5000g/vit_b16_scratch_1000_in_batch_lr_1e-5_all_categories.json`.
+
+# December 2 - putting more same-category garments in each batch
+the last experiment only gave 322 anchors another eligible negative. i added
+`--batch-by-category` to shuffle triplets into same-category batches first.
+the leftovers share mixed batches so every example still gets used. this made
+244 of the 250 batches single-category and gave 994 of the 1000 anchors at
+least one other eligible shop crop.
+
+this is the same 1000 train triplets, seed, learning rate, batch size, margin,
+and in-batch miner as before. i added `--batch-by-category` to the training
+command above and saved it as
+`data/processed/checkpoints/vit_b16_triplet_1000_category_batches_lr_1e-5.pt`.
+
+the miner picked a different negative for 843 anchors. the fixed tuning
+loss went up to 0.1935, and even the wrong garments were close to the anchors
+on average. retrieval improved on the same 500 queries and 5000 shop crops.
+
+| ViT-B/16 run | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| Untrained, seed 42 | 1.2% | 3.4% | 5.8% |
+| In-batch mining, shuffled batches | 1.2% | 2.2% | 4.4% |
+| In-batch mining, grouped batches | 1.6% | 4.4% | 7.0% |
+
+the top five went from 11 to 22 hits, compared with 17 before training. i
+saved the rankings in `data/processed/retrieval_benchmark_500q_5000g/vit_b16_scratch_1000_category_batches_lr_1e-5_all_categories.json`.
