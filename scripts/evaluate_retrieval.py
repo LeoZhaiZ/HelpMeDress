@@ -15,7 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.prepare_deepfashion2 import crop_box, item_annotations
-from src.config import CLIP_MODEL_NAME, VIT_MODEL_NAME
+from src.config import CLIP_MODEL_NAME, VIT_EMBEDDING_SIZE, VIT_EMBEDDING_SIZES, VIT_MODEL_NAME
 from src.embed import EmbeddingService
 
 
@@ -73,6 +73,12 @@ def parse_args():
         help="Evaluate ViT-B/16 with seeded random weights before training."
     )
     parser.add_argument(
+        "--embedding-size",
+        type=int,
+        choices=VIT_EMBEDDING_SIZES,
+        help="Output size for --untrained-seed (default: 256). Trained models use their checkpoint size."
+    )
+    parser.add_argument(
         "--output",
         help="Path for the measured evaluation results."
     )
@@ -99,6 +105,8 @@ def parse_args():
         parser.error("--grid-count cannot be negative.")
     if args.untrained_seed is not None and args.model != VIT_MODEL_NAME:
         parser.error("--untrained-seed is only available with --model vit-b16-scratch.")
+    if args.embedding_size is not None and args.untrained_seed is None:
+        parser.error("--embedding-size requires --untrained-seed. Checkpoints specify their own size.")
     if args.model == VIT_MODEL_NAME and not args.checkpoint and args.untrained_seed is None:
         parser.error("Choose --checkpoint or --untrained-seed for ViT-B/16.")
 
@@ -541,22 +549,6 @@ def main() -> int:
         if args.checkpoint
         else None
     )
-    if args.untrained_seed is not None:
-        trained_suffix = f"_vit_b16_untrained_seed_{args.untrained_seed}"
-    elif args.model == VIT_MODEL_NAME:
-        trained_suffix = "_vit_b16"
-    else:
-        trained_suffix = "_trained" if checkpoint_path is not None else ""
-    category_suffix = "_category_filtered" if args.category_filter else ""
-    result_suffix = f"{trained_suffix}{category_suffix}"
-    output_path = resolve_from_project(
-        args.output
-        or f"data/processed/retrieval_evaluation{result_suffix}.json"
-    )
-    grids_dir = resolve_from_project(
-        args.grids_dir
-        or f"data/processed/retrieval_grids{result_suffix}"
-    )
     images_dir = dataset_root / "validation" / "image"
     annotations_dir = dataset_root / "validation" / "annos"
 
@@ -584,10 +576,29 @@ def main() -> int:
             checkpoint_path=checkpoint_path,
             model_name=VIT_MODEL_NAME if args.model == VIT_MODEL_NAME else CLIP_MODEL_NAME,
             untrained_seed=args.untrained_seed,
+            untrained_embedding_size=args.embedding_size,
         )
     except (FileNotFoundError, ValueError) as error:
         print(f"Could not load embedding model: {error}")
         return 1
+
+    if args.model == VIT_MODEL_NAME:
+        model_suffix = "_vit_b16"
+        size = embedding_service.get_embedding_size()
+        if size != VIT_EMBEDDING_SIZE:
+            model_suffix += f"_{size}d"
+        if args.untrained_seed is not None:
+            model_suffix += f"_untrained_seed_{args.untrained_seed}"
+    else:
+        model_suffix = "_trained" if checkpoint_path is not None else ""
+    category_suffix = "_category_filtered" if args.category_filter else ""
+    result_suffix = f"{model_suffix}{category_suffix}"
+    output_path = resolve_from_project(
+        args.output or f"data/processed/retrieval_evaluation{result_suffix}.json"
+    )
+    grids_dir = resolve_from_project(
+        args.grids_dir or f"data/processed/retrieval_grids{result_suffix}"
+    )
     gallery_items, gallery_embeddings, skipped_gallery = embed_items(
         items=selected_gallery,
         image_id_field="gallery_image_id",
