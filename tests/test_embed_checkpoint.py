@@ -2,11 +2,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import torch
 
-from src.config import CLIP_MODEL_NAME
-from src.embed import load_visual_projection_checkpoint
+from src.config import CLIP_MODEL_NAME, VIT_MODEL_NAME
+from src.embed import EmbeddingService, load_visual_projection_checkpoint
+from src.vit_embedding import ViTB16EmbeddingModel, load_vit_checkpoint
 
 
 class EmbedCheckpointTests(unittest.TestCase):
@@ -73,6 +75,35 @@ class EmbedCheckpointTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "do not match"):
             load_visual_projection_checkpoint(model, checkpoint_path)
+
+    @patch("src.vit_embedding.ViTModel", side_effect=lambda *args, **kwargs: torch.nn.Identity())
+    @patch("src.vit_embedding.make_vit_image_processor")
+    def test_vit_loads_legacy_and_explicit_embedding_sizes(self, processor, backbone):
+        for width in (256, 512):
+            with self.subTest(width=width):
+                model = ViTB16EmbeddingModel(embedding_size=width)
+                state = {"model_name": VIT_MODEL_NAME, "model_state_dict": model.state_dict()}
+                if width == 512:
+                    state["embedding_size"] = width
+                path = self.root / f"vit_{width}.pt"
+                torch.save(state, path)
+
+                service = EmbeddingService(path, model_name=VIT_MODEL_NAME)
+                self.assertEqual(service.get_embedding_size(), width)
+                torch.testing.assert_close(
+                    service.model.visual_projection.weight.cpu(), model.visual_projection.weight
+                )
+
+    @patch("src.vit_embedding.ViTModel", return_value=torch.nn.Identity())
+    def test_vit_rejects_width_that_disagrees_with_projection_weights(self, backbone):
+        path = self.root / "width_mismatch.pt"
+        torch.save({
+            "model_name": VIT_MODEL_NAME,
+            "embedding_size": 512,
+            "model_state_dict": ViTB16EmbeddingModel(embedding_size=256).state_dict()
+        }, path)
+        with self.assertRaisesRegex(ValueError, "weights do not match"):
+            load_vit_checkpoint(path)
 
 
 if __name__ == "__main__":
