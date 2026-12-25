@@ -90,9 +90,44 @@ class EmbedCheckpointTests(unittest.TestCase):
 
                 service = EmbeddingService(path, model_name=VIT_MODEL_NAME)
                 self.assertEqual(service.get_embedding_size(), width)
+                self.assertEqual(service.model.pooling, "cls")
                 torch.testing.assert_close(
                     service.model.visual_projection.weight.cpu(), model.visual_projection.weight
                 )
+
+    @patch("src.vit_embedding.ViTModel")
+    def test_vit_mean_pooling_excludes_the_summary_token(self, backbone):
+        hidden = torch.tensor([
+            [[100., 200.], [1., 2.], [5., 8.]],
+            [[300., 400.], [3., 6.], [7., 10.]],
+        ])
+        backbone.return_value.return_value = SimpleNamespace(last_hidden_state=hidden)
+        for pooling, expected in (
+            ("cls", hidden[:, 0]),
+            ("mean", torch.tensor([[3., 5.], [5., 8.]])),
+        ):
+            with self.subTest(pooling=pooling):
+                model = ViTB16EmbeddingModel(pooling=pooling)
+                model.visual_projection = torch.nn.Identity()
+                torch.testing.assert_close(model(pixel_values=hidden), expected)
+
+    @patch("src.vit_embedding.ViTModel", return_value=torch.nn.Identity())
+    def test_vit_restores_checkpoint_pooling_and_rejects_unknown_modes(self, backbone):
+        model = ViTB16EmbeddingModel(pooling="mean")
+        state = {
+            "model_name": VIT_MODEL_NAME,
+            "pooling": "mean",
+            "model_state_dict": model.state_dict(),
+        }
+        path = self.root / "vit_mean.pt"
+        torch.save(state, path)
+        restored, _ = load_vit_checkpoint(path)
+        self.assertEqual(restored.pooling, "mean")
+
+        state["pooling"] = "unknown"
+        torch.save(state, path)
+        with self.assertRaisesRegex(ValueError, "Unsupported ViT-B/16 pooling"):
+            load_vit_checkpoint(path)
 
     @patch("src.vit_embedding.ViTModel", return_value=torch.nn.Identity())
     def test_vit_rejects_width_that_disagrees_with_projection_weights(self, backbone):
