@@ -5,16 +5,17 @@ from pathlib import Path
 import torch
 from transformers import ViTConfig, ViTImageProcessor, ViTModel
 
-from src.config import VIT_MODEL_NAME
+from src.config import VIT_EMBEDDING_SIZE, VIT_EMBEDDING_SIZES, VIT_MODEL_NAME
 
 
 VIT_IMAGE_SIZE = 224
-VIT_EMBEDDING_SIZE = 256
 
 
 class ViTB16EmbeddingModel(torch.nn.Module):
-    def __init__(self):
+    def __init__(self, embedding_size: int = VIT_EMBEDDING_SIZE):
         super().__init__()
+        if type(embedding_size) is not int or embedding_size not in VIT_EMBEDDING_SIZES:
+            raise ValueError(f"Unsupported ViT-B/16 embedding size: {embedding_size}")
         config = ViTConfig(
             image_size=VIT_IMAGE_SIZE,
             patch_size=16,
@@ -25,7 +26,7 @@ class ViTB16EmbeddingModel(torch.nn.Module):
         )
         self.vision_model = ViTModel(config, add_pooling_layer=False)
         self.visual_projection = torch.nn.Linear(
-            config.hidden_size, VIT_EMBEDDING_SIZE, bias=False
+            config.hidden_size, embedding_size, bias=False
         )
 
     def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
@@ -47,7 +48,8 @@ def load_vit_checkpoint(checkpoint_path: Path) -> tuple[ViTB16EmbeddingModel, di
     if not isinstance(state, dict):
         raise ValueError("ViT-B/16 checkpoint is missing model_state_dict.")
 
-    model = ViTB16EmbeddingModel()
+    # The original checkpoints predate the size field and use 256 outputs.
+    model = ViTB16EmbeddingModel(checkpoint.get("embedding_size", VIT_EMBEDDING_SIZE))
     try:
         model.load_state_dict(state, strict=True)
     except RuntimeError as error:
