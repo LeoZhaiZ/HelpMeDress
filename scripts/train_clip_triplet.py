@@ -11,7 +11,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config import CLIP_MODEL_NAME, VIT_MODEL_NAME
+from src.config import CLIP_MODEL_NAME, VIT_EMBEDDING_SIZE, VIT_EMBEDDING_SIZES, VIT_MODEL_NAME
 
 TRIPLET_ROLES = ("anchor", "positive", "negative")
 
@@ -25,6 +25,12 @@ def parse_args():
         choices=("clip", VIT_MODEL_NAME),
         default="clip",
         help="Train CLIP's projection or train ViT-B/16 from scratch."
+    )
+    parser.add_argument(
+        "--embedding-size",
+        type=int,
+        choices=VIT_EMBEDDING_SIZES,
+        help="ViT-B/16 projection output size (default: 256)."
     )
     parser.add_argument(
         "--train-triplets",
@@ -133,10 +139,17 @@ def parse_args():
         parser.error("--learning-rate must be positive.")
     if args.margin < 0:
         parser.error("--margin cannot be negative.")
+    if args.embedding_size is not None and args.model != VIT_MODEL_NAME:
+        parser.error("--embedding-size requires --model vit-b16-scratch.")
+    if args.model == VIT_MODEL_NAME and args.embedding_size is None:
+        args.embedding_size = VIT_EMBEDDING_SIZE
     if args.output is None:
-        checkpoint_name = (
-            "clip_triplet_smoke.pt" if args.model == "clip" else "vit_b16_triplet_smoke.pt"
-        )
+        if args.model == "clip":
+            checkpoint_name = "clip_triplet_smoke.pt"
+        elif args.embedding_size == VIT_EMBEDDING_SIZE:
+            checkpoint_name = "vit_b16_triplet_smoke.pt"
+        else:
+            checkpoint_name = f"vit_b16_triplet_{args.embedding_size}d_smoke.pt"
         args.output = f"data/processed/checkpoints/{checkpoint_name}"
     if args.feature_cache and args.model == VIT_MODEL_NAME:
         parser.error("--feature-cache requires a frozen CLIP backbone.")
@@ -555,8 +568,8 @@ def main() -> int:
     if args.model == VIT_MODEL_NAME:
         from src.vit_embedding import ViTB16EmbeddingModel, make_vit_image_processor
 
-        print("Initializing ViT-B/16 from random weights.", flush=True)
-        model = ViTB16EmbeddingModel().to(device)
+        print(f"Initializing ViT-B/16 from random weights with {args.embedding_size} outputs.", flush=True)
+        model = ViTB16EmbeddingModel(embedding_size=args.embedding_size).to(device)
         processor = make_vit_image_processor()
         total_parameters = sum(parameter.numel() for parameter in model.parameters())
         trainable_parameters = total_parameters
@@ -679,6 +692,7 @@ def main() -> int:
         ).item()
         print(f"Backbone patch weight change (L2 norm): {patch_weight_change:.6f}")
         checkpoint["backbone_patch_weight_change"] = patch_weight_change
+        checkpoint["embedding_size"] = model.visual_projection.out_features
         checkpoint["model_state_dict"] = {
             key: tensor.detach().cpu() for key, tensor in model.state_dict().items()
         }
