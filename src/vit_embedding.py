@@ -5,17 +5,28 @@ from pathlib import Path
 import torch
 from transformers import ViTConfig, ViTImageProcessor, ViTModel
 
-from src.config import VIT_EMBEDDING_SIZE, VIT_EMBEDDING_SIZES, VIT_MODEL_NAME
+from src.config import (
+    VIT_DEFAULT_POOLING, VIT_EMBEDDING_SIZE, VIT_EMBEDDING_SIZES, VIT_MODEL_NAME,
+    VIT_POOLING_MODES,
+)
 
 
 VIT_IMAGE_SIZE = 224
 
 
 class ViTB16EmbeddingModel(torch.nn.Module):
-    def __init__(self, embedding_size: int = VIT_EMBEDDING_SIZE):
+    def __init__(
+        self,
+        embedding_size: int = VIT_EMBEDDING_SIZE,
+        *,
+        pooling: str = VIT_DEFAULT_POOLING,
+    ):
         super().__init__()
         if type(embedding_size) is not int or embedding_size not in VIT_EMBEDDING_SIZES:
             raise ValueError(f"Unsupported ViT-B/16 embedding size: {embedding_size}")
+        if pooling not in VIT_POOLING_MODES:
+            raise ValueError(f"Unsupported ViT-B/16 pooling mode: {pooling}")
+        self.pooling = pooling
         config = ViTConfig(
             image_size=VIT_IMAGE_SIZE,
             patch_size=16,
@@ -31,7 +42,12 @@ class ViTB16EmbeddingModel(torch.nn.Module):
 
     def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
         hidden_states = self.vision_model(pixel_values=pixel_values).last_hidden_state
-        return self.visual_projection(hidden_states[:, 0])
+        # Token zero summarizes the image. Tokens 1 onward correspond to its patches.
+        if self.pooling == "mean":
+            features = hidden_states[:, 1:].mean(dim=1)
+        else:
+            features = hidden_states[:, 0]
+        return self.visual_projection(features)
 
 
 def make_vit_image_processor():
@@ -49,7 +65,10 @@ def load_vit_checkpoint(checkpoint_path: Path) -> tuple[ViTB16EmbeddingModel, di
         raise ValueError("ViT-B/16 checkpoint is missing model_state_dict.")
 
     # The original checkpoints predate the size field and use 256 outputs.
-    model = ViTB16EmbeddingModel(checkpoint.get("embedding_size", VIT_EMBEDDING_SIZE))
+    model = ViTB16EmbeddingModel(
+        embedding_size=checkpoint.get("embedding_size", VIT_EMBEDDING_SIZE),
+        pooling=checkpoint.get("pooling", VIT_DEFAULT_POOLING),
+    )
     try:
         model.load_state_dict(state, strict=True)
     except RuntimeError as error:
