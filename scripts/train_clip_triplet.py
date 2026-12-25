@@ -82,9 +82,9 @@ def parse_args():
     )
     parser.add_argument(
         "--negative-mining",
-        choices=("manifest", "in-batch"),
+        choices=("manifest", "in-batch", "semi-hard"),
         default="manifest",
-        help="Use the prepared negative or mine the closest valid shop crop in the batch."
+        help="Use prepared negatives, in-batch hard negatives, or in-batch semi-hard negatives."
     )
     parser.add_argument(
         "--batch-by-category",
@@ -239,8 +239,8 @@ def validate_mining_labels(triplets: list[dict], indexes: list[int]) -> None:
             raise ValueError(f"Training triplet {index} needs matching source category IDs.")
 
 
-def choose_in_batch_negatives(torch, anchor, positive, negative, batch):
-    """Choose the most similar same-category shop crop with a different identity."""
+def choose_in_batch_negatives(torch, anchor, positive, negative, batch, *, semi_hard=False):
+    """Mine same-category shop crops with a different garment identity."""
     candidates = torch.cat((negative, positive))
     candidate_groups = batch["negative_group_id"] + batch["positive_group_id"]
     categories = batch["source_category_id"]
@@ -252,10 +252,23 @@ def choose_in_batch_negatives(torch, anchor, positive, negative, batch):
 
     with torch.no_grad():
         similarities = anchor @ candidates.T
-        best_similarity, best_index = similarities.masked_fill(~allowed, -torch.inf).max(dim=1)
         original_index = torch.arange(len(anchor), device=anchor.device)
-        # Keep the manifest choice if another crop ties it or no closer crop exists.
-        selected = torch.where(best_similarity > similarities.diagonal(), best_index, original_index)
+        if semi_hard:
+            positive_similarity = (anchor * positive).sum(dim=1, keepdim=True)
+            farther = allowed & (similarities < positive_similarity)
+            closest_farther = similarities.masked_fill(~farther, -torch.inf).argmax(dim=1)
+            # If every eligible negative is closer than the positive, choose
+            # the farthest eligible one to avoid the hardest violation.
+            farthest = similarities.masked_fill(~allowed, torch.inf).argmin(dim=1)
+            selected = torch.where(farther.any(dim=1), closest_farther, farthest)
+            selected_similarity = similarities.gather(1, selected[:, None]).squeeze(1)
+            selected = torch.where(
+                selected_similarity == similarities.diagonal(), original_index, selected
+            )
+        else:
+            best_similarity, best_index = similarities.masked_fill(~allowed, -torch.inf).max(dim=1)
+            # Keep the manifest choice if another crop ties it or no closer crop exists.
+            selected = torch.where(best_similarity > similarities.diagonal(), best_index, original_index)
         replaced = (selected != original_index).sum().item()
 
     return candidates.index_select(0, selected), replaced
@@ -343,10 +356,12 @@ def run_epoch(
     margin: float,
     optimizer=None,
     log_every: int = 5,
-    mine_negatives: bool = False,
+    negative_mining: str = "manifest",
 ) -> dict[str, float]:
     """Train when an optimizer is provided; otherwise only measure loss."""
     is_training = optimizer is not None
+    mine_negatives = negative_mining != "manifest"
+    semi_hard = negative_mining == "semi-hard"
     model.train(is_training)
 
     # Keep frozen encoder outputs stable while CLIP's projection trains.
@@ -358,6 +373,8 @@ def run_epoch(
     total_negative_distance = 0.0
     total_active_triplets = 0
     total_replacements = 0
+    total_semi_hard = 0
+    total_hard = 0
     total_triplets = 0
 
     for batch_number, batch in enumerate(loader, start=1):
@@ -377,7 +394,7 @@ def run_epoch(
             )
             if mine_negatives:
                 negative, replaced = choose_in_batch_negatives(
-                    torch, anchor, positive, negative, batch
+                    torch, anchor, positive, negative, batch, semi_hard=semi_hard
                 )
                 total_replacements += replaced
             loss, positive_distances, negative_distances, losses = (
@@ -406,6 +423,10 @@ def run_epoch(
         total_positive_distance += positive_distances.sum().item()
         total_negative_distance += negative_distances.sum().item()
         total_active_triplets += (losses > 0).sum().item()
+        if semi_hard:
+            farther = negative_distances > positive_distances
+            total_semi_hard += (farther & (losses > 0)).sum().item()
+            total_hard += (~farther).sum().item()
 
         if is_training and (
             batch_number % log_every == 0
@@ -426,6 +447,12 @@ def run_epoch(
     }
     if mine_negatives:
         metrics["negative_replacement_fraction"] = total_replacements / total_triplets
+    if semi_hard:
+        metrics["semi_hard_fraction"] = total_semi_hard / total_triplets
+        metrics["hard_fallback_fraction"] = total_hard / total_triplets
+        metrics["easy_fallback_fraction"] = (
+            total_triplets - total_semi_hard - total_hard
+        ) / total_triplets
     return metrics
 
 
@@ -447,6 +474,10 @@ def print_metrics(label: str, metrics: dict[str, float]):
     )
     if "negative_replacement_fraction" in metrics:
         print(f"  Negatives replaced from the batch: {metrics['negative_replacement_fraction']:.1%}")
+    if "semi_hard_fraction" in metrics:
+        print(f"  Semi-hard negatives: {metrics['semi_hard_fraction']:.1%}")
+        print(f"  Hard fallback negatives: {metrics['hard_fallback_fraction']:.1%}")
+        print(f"  Easy fallback negatives: {metrics['easy_fallback_fraction']:.1%}")
 
 
 def main() -> int:
@@ -484,7 +515,7 @@ def main() -> int:
         args.tuning_limit,
         args.seed + 1
     )
-    mine_negatives = args.negative_mining == "in-batch"
+    mine_negatives = args.negative_mining != "manifest"
     if mine_negatives:
         validate_mining_labels(training_dataset.triplets, training_indexes)
 
@@ -585,7 +616,7 @@ def main() -> int:
     )
     print_metrics("Tuning metrics before training", baseline_metrics)
     if mine_negatives:
-        print("Mining same-category negatives during training. Tuning uses fixed triplets.")
+        print(f"Mining {args.negative_mining} same-category negatives. Tuning uses fixed triplets.")
     if args.batch_by_category:
         print("Grouping training triplets by garment category.")
 
@@ -602,7 +633,7 @@ def main() -> int:
             margin=args.margin,
             optimizer=optimizer,
             log_every=args.log_every,
-            mine_negatives=mine_negatives,
+            negative_mining=args.negative_mining,
         )
         print_metrics("Training metrics", training_metrics)
 
