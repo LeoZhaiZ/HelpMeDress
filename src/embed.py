@@ -4,7 +4,9 @@ import numpy as np
 from pathlib import Path
 from transformers import CLIPProcessor, CLIPModel
 
-from src.config import CLIP_MODEL_NAME, EMBEDDING_SIZE, VIT_EMBEDDING_SIZE, VIT_MODEL_NAME
+from src.config import (
+    CLIP_MODEL_NAME, EMBEDDING_SIZE, VIT_DEFAULT_POOLING, VIT_EMBEDDING_SIZE, VIT_MODEL_NAME,
+)
 
 
 def load_visual_projection_checkpoint(
@@ -73,7 +75,8 @@ class EmbeddingService:
         model_name: str = CLIP_MODEL_NAME,
         *,
         untrained_seed: int | None = None,
-        untrained_embedding_size: int | None = None
+        untrained_embedding_size: int | None = None,
+        untrained_pooling: str | None = None,
     ):
         self.model_name = model_name
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -84,6 +87,8 @@ class EmbeddingService:
 
         if untrained_embedding_size is not None and untrained_seed is None:
             raise ValueError("Selecting the untrained embedding size requires an untrained seed.")
+        if untrained_pooling is not None and untrained_seed is None:
+            raise ValueError("Selecting the untrained pooling mode requires an untrained seed.")
 
         if untrained_seed is not None and (
             model_name != VIT_MODEL_NAME or self.checkpoint_path is not None
@@ -107,7 +112,8 @@ class EmbeddingService:
                         if untrained_embedding_size is None
                         else untrained_embedding_size
                     )
-                    self.model = ViTB16EmbeddingModel(embedding_size=size)
+                    pooling = VIT_DEFAULT_POOLING if untrained_pooling is None else untrained_pooling
+                    self.model = ViTB16EmbeddingModel(embedding_size=size, pooling=pooling)
                 print(f"Initialized untrained ViT-B/16 with seed {untrained_seed}.")
             elif self.checkpoint_path is not None:
                 self.model, self.checkpoint_metadata = load_vit_checkpoint(self.checkpoint_path)
