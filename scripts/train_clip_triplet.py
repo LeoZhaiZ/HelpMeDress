@@ -11,7 +11,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config import CLIP_MODEL_NAME, VIT_EMBEDDING_SIZE, VIT_EMBEDDING_SIZES, VIT_MODEL_NAME
+from src.config import (
+    CLIP_MODEL_NAME, VIT_DEFAULT_POOLING, VIT_EMBEDDING_SIZE, VIT_EMBEDDING_SIZES,
+    VIT_MODEL_NAME, VIT_POOLING_MODES,
+)
 
 TRIPLET_ROLES = ("anchor", "positive", "negative")
 
@@ -31,6 +34,11 @@ def parse_args():
         type=int,
         choices=VIT_EMBEDDING_SIZES,
         help="ViT-B/16 projection output size (default: 256)."
+    )
+    parser.add_argument(
+        "--pooling",
+        choices=VIT_POOLING_MODES,
+        help="ViT-B/16 image summary: use the CLS token (default) or average the patch tokens."
     )
     parser.add_argument(
         "--train-triplets",
@@ -141,15 +149,22 @@ def parse_args():
         parser.error("--margin cannot be negative.")
     if args.embedding_size is not None and args.model != VIT_MODEL_NAME:
         parser.error("--embedding-size requires --model vit-b16-scratch.")
+    if args.pooling is not None and args.model != VIT_MODEL_NAME:
+        parser.error("--pooling requires --model vit-b16-scratch.")
+    if args.pooling is None:
+        args.pooling = VIT_DEFAULT_POOLING
     if args.model == VIT_MODEL_NAME and args.embedding_size is None:
         args.embedding_size = VIT_EMBEDDING_SIZE
     if args.output is None:
         if args.model == "clip":
             checkpoint_name = "clip_triplet_smoke.pt"
-        elif args.embedding_size == VIT_EMBEDDING_SIZE:
-            checkpoint_name = "vit_b16_triplet_smoke.pt"
         else:
-            checkpoint_name = f"vit_b16_triplet_{args.embedding_size}d_smoke.pt"
+            suffix = ""
+            if args.embedding_size != VIT_EMBEDDING_SIZE:
+                suffix += f"_{args.embedding_size}d"
+            if args.pooling != VIT_DEFAULT_POOLING:
+                suffix += f"_{args.pooling}"
+            checkpoint_name = f"vit_b16_triplet{suffix}_smoke.pt"
         args.output = f"data/processed/checkpoints/{checkpoint_name}"
     if args.feature_cache and args.model == VIT_MODEL_NAME:
         parser.error("--feature-cache requires a frozen CLIP backbone.")
@@ -569,7 +584,10 @@ def main() -> int:
         from src.vit_embedding import ViTB16EmbeddingModel, make_vit_image_processor
 
         print(f"Initializing ViT-B/16 from random weights with {args.embedding_size} outputs.", flush=True)
-        model = ViTB16EmbeddingModel(embedding_size=args.embedding_size).to(device)
+        print(f"Pooling: {args.pooling}", flush=True)
+        model = ViTB16EmbeddingModel(
+            embedding_size=args.embedding_size, pooling=args.pooling
+        ).to(device)
         processor = make_vit_image_processor()
         total_parameters = sum(parameter.numel() for parameter in model.parameters())
         trainable_parameters = total_parameters
@@ -693,6 +711,7 @@ def main() -> int:
         print(f"Backbone patch weight change (L2 norm): {patch_weight_change:.6f}")
         checkpoint["backbone_patch_weight_change"] = patch_weight_change
         checkpoint["embedding_size"] = model.visual_projection.out_features
+        checkpoint["pooling"] = model.pooling
         checkpoint["model_state_dict"] = {
             key: tensor.detach().cpu() for key, tensor in model.state_dict().items()
         }
