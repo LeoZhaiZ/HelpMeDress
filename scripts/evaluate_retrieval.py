@@ -15,7 +15,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.prepare_deepfashion2 import crop_box, item_annotations
-from src.config import CLIP_MODEL_NAME, VIT_EMBEDDING_SIZE, VIT_EMBEDDING_SIZES, VIT_MODEL_NAME
+from src.config import (
+    CLIP_MODEL_NAME, VIT_DEFAULT_POOLING, VIT_EMBEDDING_SIZE, VIT_EMBEDDING_SIZES,
+    VIT_MODEL_NAME, VIT_POOLING_MODES,
+)
 from src.embed import EmbeddingService
 
 
@@ -79,6 +82,11 @@ def parse_args():
         help="Output size for --untrained-seed (default: 256). Trained models use their checkpoint size."
     )
     parser.add_argument(
+        "--pooling",
+        choices=VIT_POOLING_MODES,
+        help="Image summary for --untrained-seed (default: cls). Trained models use their checkpoint mode."
+    )
+    parser.add_argument(
         "--output",
         help="Path for the measured evaluation results."
     )
@@ -107,6 +115,8 @@ def parse_args():
         parser.error("--untrained-seed is only available with --model vit-b16-scratch.")
     if args.embedding_size is not None and args.untrained_seed is None:
         parser.error("--embedding-size requires --untrained-seed. Checkpoints specify their own size.")
+    if args.pooling is not None and args.untrained_seed is None:
+        parser.error("--pooling requires --untrained-seed. Checkpoints specify their own pooling.")
     if args.model == VIT_MODEL_NAME and not args.checkpoint and args.untrained_seed is None:
         parser.error("Choose --checkpoint or --untrained-seed for ViT-B/16.")
 
@@ -577,6 +587,7 @@ def main() -> int:
             model_name=VIT_MODEL_NAME if args.model == VIT_MODEL_NAME else CLIP_MODEL_NAME,
             untrained_seed=args.untrained_seed,
             untrained_embedding_size=args.embedding_size,
+            untrained_pooling=args.pooling,
         )
     except (FileNotFoundError, ValueError) as error:
         print(f"Could not load embedding model: {error}")
@@ -587,6 +598,8 @@ def main() -> int:
         size = embedding_service.get_embedding_size()
         if size != VIT_EMBEDDING_SIZE:
             model_suffix += f"_{size}d"
+        if embedding_service.model.pooling != VIT_DEFAULT_POOLING:
+            model_suffix += f"_{embedding_service.model.pooling}"
         if args.untrained_seed is not None:
             model_suffix += f"_untrained_seed_{args.untrained_seed}"
     else:
@@ -650,6 +663,8 @@ def main() -> int:
         "recall_at_10": recall[10],
         "queries": query_results
     }
+    if args.model == VIT_MODEL_NAME:
+        results["pooling"] = embedding_service.model.pooling
     if args.untrained_seed is not None:
         results["untrained_seed"] = args.untrained_seed
 
