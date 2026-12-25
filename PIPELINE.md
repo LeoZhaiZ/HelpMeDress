@@ -1008,3 +1008,82 @@ on average. retrieval improved on the same 500 queries and 5000 shop crops.
 
 the top five went from 11 to 22 hits, compared with 17 before training. i
 saved the rankings in `data/processed/retrieval_benchmark_500q_5000g/vit_b16_scratch_1000_category_batches_lr_1e-5_all_categories.json`.
+
+# December 23 - trying semi-hard negative mining
+the grouped batches gave the miner a lot more choices, and the embeddings
+ended up really close together. i added `--negative-mining semi-hard` to
+select the closest eligible negative that is farther away than the positive.
+with cosine distance and a margin of 0.2, a semi-hard negative falls in this
+range:
+
+$$
+d(a,p) < d(a,n) < d(a,p)+0.2
+$$
+
+if the closest farther negative is outside the margin, its loss is zero. if
+all eligible negatives are closer than the positive, i pick the farthest one
+to use the least difficult negative available. the trainer reports how many
+negatives were semi-hard, hard fallbacks, and easy fallbacks.
+
+this run uses the same 1000 triplets, seed 42, one epoch, learning rate
+`1e-5`, grouped batches of 4, and the same tuning and retrieval data.
+
+```bash
+python scripts/train_clip_triplet.py --model vit-b16-scratch --device mps \
+  --train-triplets data/processed/deepfashion2_train_triplets_20000_planned.json \
+  --train-limit 1000 --tuning-limit 200 --batch-size 4 --seed 42 --epochs 1 \
+  --learning-rate 1e-5 --negative-mining semi-hard --batch-by-category \
+  --output data/processed/checkpoints/vit_b16_triplet_1000_semi_hard_lr_1e-5.pt
+```
+
+690 negatives ended up in the semi-hard range, 45 were hard fallbacks and
+265 were easy fallbacks. the embeddings spread out more on the 200 fixed
+tuning triplets. the average gap between negative and positive distance went
+from 0.0065 in the grouped hard-negative run to 0.3886 in the semi-hard run.
+tuning loss went up from 0.1935 to 0.2375.
+
+| ViT-B/16 run | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| Untrained, seed 42 | 1.2% | 3.4% | 5.8% |
+| Grouped hard negatives | 1.6% | 4.4% | 7.0% |
+| Grouped semi-hard negatives | 0.6% | 2.2% | 3.8% |
+
+the wider distance gap on the tuning triplets came with fewer exact matches
+in the locked 500-query benchmark. top-five hits dropped from 22 to 11.
+results are in `data/processed/retrieval_benchmark_500q_5000g/vit_b16_scratch_1000_semi_hard_lr_1e-5_all_categories.json`.
+
+# December 24 - doubling the grouped hard-negative run to 2000 triplets
+i went back to the grouped hard-negative recipe because it got 22 top-five
+hits in the earlier pilot. i kept the exact 1000 triplets we used then and
+sampled 1000 more from the remaining 19000 entries in the planned training
+list with `random.Random(42).sample`. i sorted the combined source indexes
+and saved those rows as `data/processed/deepfashion2_train_triplets_2000_vit_nested.json`.
+
+the resulting 2000 triplets have 2000 distinct anchor crops. i checked that
+their garment identities are separate from the 200 tuning triplets. one epoch
+at batch size 4 now means 500 optimizer updates, up from 250. this experiment
+changes both the amount of data and the number of updates.
+
+```bash
+python scripts/train_clip_triplet.py --model vit-b16-scratch --device mps \
+  --train-triplets data/processed/deepfashion2_train_triplets_2000_vit_nested.json \
+  --train-limit 2000 --tuning-limit 200 --batch-size 4 --seed 42 --epochs 1 \
+  --margin 0.2 --learning-rate 1e-5 --negative-mining in-batch --batch-by-category \
+  --output data/processed/checkpoints/vit_b16_triplet_2000_category_batches_lr_1e-5.pt
+```
+
+495 of the 500 batches were single-category. the miner replaced 1734 of the
+2000 negatives. the fixed tuning loss went from 0.1765 before this run to
+0.1987 after it. all 200 tuning triplets missed the 0.2 margin. the average
+distance to the correct garment was 0.0016 and to the wrong one was 0.0029.
+
+| Grouped ViT-B/16 with hard negatives | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| 1,000 triplets | 1.6% | 4.4% | 7.0% |
+| 2,000 triplets | 1.6% | 4.4% | 7.2% |
+
+i checked the same 500 queries against the locked 5000 shop crops, filter
+off. both runs got 22 queries right in the top five. 16 were hits in both
+runs, 6 entered the top five and 6 fell out. the extra data and updates
+gave us one more top-ten hit overall. the new rankings are in
+`data/processed/retrieval_benchmark_500q_5000g/vit_b16_scratch_2000_category_batches_lr_1e-5_all_categories.json`.
