@@ -1087,3 +1087,45 @@ off. both runs got 22 queries right in the top five. 16 were hits in both
 runs, 6 entered the top five and 6 fell out. the extra data and updates
 gave us one more top-ten hit overall. the new rankings are in
 `data/processed/retrieval_benchmark_500q_5000g/vit_b16_scratch_2000_category_batches_lr_1e-5_all_categories.json`.
+
+# December 24 - comparing 256 and 512 numbers per garment
+i added `--embedding-size 512` to the scratch trainer to try a wider final
+projection. both models take the same 768 numbers from ViT-B/16. changing the
+projection from 256 rows to 512 adds 196,608 trainable weights. i checked
+that seed 42 gives both models the same initial backbone weights and the same
+first 256 rows in that projection.
+
+i reused the exact 2000 triplets and 200 tuning examples from the last run,
+with grouped batches of four and hard negatives. the new checkpoint records
+its output size so the evaluator can load it. older ViT checkpoints use 256.
+
+```bash
+python scripts/train_clip_triplet.py --model vit-b16-scratch --device mps \
+  --embedding-size 512 \
+  --train-triplets data/processed/deepfashion2_train_triplets_2000_vit_nested.json \
+  --train-limit 2000 --tuning-limit 200 --batch-size 4 --seed 42 --epochs 1 \
+  --margin 0.2 --learning-rate 1e-5 --negative-mining in-batch --batch-by-category \
+  --output data/processed/checkpoints/vit_b16_triplet_2000_category_batches_512d_lr_1e-5.pt
+```
+
+i evaluated the new checkpoint and its seed-42 starting weights on the same
+500 queries and 5000 shop crops, with the category filter off. for the
+starting weights i used `--untrained-seed 42 --embedding-size 512` with
+`--model vit-b16-scratch`. the evaluator reads the size from a trained checkpoint.
+
+| ViT-B/16 | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| 256 dimensions, untrained | 1.2% | 3.4% | 5.8% |
+| 512 dimensions, untrained | 1.2% | 3.2% | 5.6% |
+| 256 dimensions, 2000 triplets | 1.6% | 4.4% | 7.2% |
+| 512 dimensions, 2000 triplets | 1.6% | 4.8% | 6.6% |
+
+the 512-dimensional model got 24 top-five hits after training, up from 16
+at initialization. comparing the two trained models, 16 queries hit in both,
+8 gained a match with 512 and 6 lost one. that's two extra top-five hits
+and three fewer top-ten hits with this seed. all 200 tuning triplets still
+missed the 0.2 margin at both widths. im keeping 256 as the default since
+512 uses twice the vector storage for a small change in the rankings.
+
+the two new reports are in `data/processed/retrieval_benchmark_500q_5000g/`
+with `2000_category_batches_512d` and `untrained_512d_seed_42` in their names.
