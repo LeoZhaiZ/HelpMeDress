@@ -1129,3 +1129,46 @@ missed the 0.2 margin at both widths. im keeping 256 as the default since
 
 the two new reports are in `data/processed/retrieval_benchmark_500q_5000g/`
 with `2000_category_batches_512d` and `untrained_512d_seed_42` in their names.
+
+# December 24 - averaging the patches
+
+i went back to 256 dimensions. what bothered me was how close the right
+and wrong garments ended up after training. i wanted to see if the way i
+summarized the photo made a difference.
+
+the ViT splits a 224 x 224 crop into 196 patches. up until now i used the
+one token that learns to summarize the whole photo (CLS). with
+`--pooling mean` i average the 196 patch vectors after the transformer
+and pass that average through the same 256-dimensional projection.
+
+i used the same starting weights, triplets and batches as the 256 run above.
+
+```bash
+python scripts/train_clip_triplet.py \
+  --model vit-b16-scratch --device mps --embedding-size 256 --pooling mean \
+  --train-triplets data/processed/deepfashion2_train_triplets_2000_vit_nested.json \
+  --train-limit 2000 --tuning-limit 200 --batch-size 4 --seed 42 --epochs 1 \
+  --margin 0.2 --learning-rate 1e-5 --negative-mining in-batch --batch-by-category \
+  --log-every 50 --output data/processed/checkpoints/vit_b16_triplet_2000_mean_category_batches_lr_1e-5.pt
+```
+
+i checked both versions before and after training on the same 500 searches
+against 5000 shop crops with the category filter off. the evaluator reads
+the pooling choice from the checkpoint. for the starting weights i used
+`--untrained-seed 42 --embedding-size 256 --pooling mean`.
+
+| 256 dimensions | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| CLS, untrained | 1.2% | 3.4% | 5.8% |
+| CLS, 2000 triplets | 1.6% | 4.4% | 7.2% |
+| mean, untrained | 1.2% | 3.0% | 5.2% |
+| mean, 2000 triplets | 2.2% | 5.0% | 6.8% |
+
+training with mean pooling took me from 15 to 25 top-five hits with this seed.
+going from CLS to mean after training, 18 searches got a top-five match
+with both, 7 gained one and 4 lost one. that's 25 hits vs 22. i also lost
+two top-ten hits, so im keeping CLS as the default for now.
+
+on the 200 tuning triplets the wrong item was only 0.00045 farther away on
+average with mean pooling. all 200 still missed the 0.2 margin. a correct
+item can still rank first even if it only beats the wrong one by a tiny bit.
