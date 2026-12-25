@@ -103,6 +103,48 @@ class TrainClipTripletTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inconsistent garment group IDs"):
             validate_mining_labels([triplet], [0])
 
+    def test_semi_hard_mining_prefers_the_closest_farther_valid_garment(self):
+        anchor = torch.tensor([[1., 0.]] * 3)
+        positive = torch.tensor([[0.8, 0.6], [0.75, 0.6614378], [0.79, 0.6131068]])
+        negative = torch.tensor([[0.95, 0.3122499], [0.78, 0.6257795], [0.9, 0.4358899]])
+        batch = {
+            "anchor_group_id": ["a", "b", "c"],
+            "positive_group_id": ["a", "b", "c"],
+            "negative_group_id": ["x", "a", "y"],
+            "source_category_id": [1, 1, 2],
+        }
+
+        chosen, _ = choose_in_batch_negatives(
+            torch, anchor, positive, negative, batch, semi_hard=True
+        )
+
+        # The closest overall crop is hard. The same garment and other
+        # category have slightly farther crops but remain ineligible.
+        torch.testing.assert_close(chosen[0], positive[1])
+        torch.testing.assert_close(chosen[2], negative[2])
+
+    def test_semi_hard_mining_falls_back_to_the_least_hard_or_nearest_easy_crop(self):
+        anchor = torch.tensor([[1., 0.]] * 2)
+        batch = {
+            "anchor_group_id": ["a", "b"],
+            "positive_group_id": ["a", "b"],
+            "negative_group_id": ["x", "y"],
+            "source_category_id": [1, 1],
+        }
+        for positive_similarities, negative_similarities in (
+            ([0.5, 0.8], [0.9, 0.7]),  # All negatives are hard for anchor a.
+            ([0.8, 0.1], [0.2, 0.4]),  # All negatives are easy for anchor a.
+        ):
+            with self.subTest(positive=positive_similarities[0]):
+                positive = torch.tensor([[score, (1 - score ** 2) ** 0.5]
+                                         for score in positive_similarities])
+                negative = torch.tensor([[score, (1 - score ** 2) ** 0.5]
+                                         for score in negative_similarities])
+                chosen, _ = choose_in_batch_negatives(
+                    torch, anchor, positive, negative, batch, semi_hard=True
+                )
+                torch.testing.assert_close(chosen[0], negative[1])
+
 
 if __name__ == "__main__":
     unittest.main()
