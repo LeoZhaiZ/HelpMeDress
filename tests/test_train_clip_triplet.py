@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import torch
 
@@ -7,11 +8,31 @@ from scripts.train_clip_triplet import (
     choose_in_batch_negatives,
     choose_subset_indexes,
     collate_triplets,
+    parse_args,
     validate_mining_labels,
 )
 
 
 class TrainClipTripletTests(unittest.TestCase):
+    def test_vit_initialization_defaults_to_the_data_seed(self):
+        with patch("sys.argv", ["train", "--model", "vit-b16-scratch", "--seed", "7"]):
+            args = parse_args()
+        self.assertEqual(args.init_seed, 7)
+
+    def test_vit_initialization_can_change_independently_of_sampling(self):
+        argv = ["train", "--model", "vit-b16-scratch", "--seed", "7", "--init-seed", "0"]
+        with patch("sys.argv", argv):
+            args = parse_args()
+        self.assertEqual(args.seed, 7)
+        self.assertEqual(args.init_seed, 0)
+
+    @patch("sys.stderr")
+    def test_pretrained_clip_rejects_initialization_seed(self, stderr):
+        with patch("sys.argv", ["train", "--init-seed", "43"]):
+            with self.assertRaises(SystemExit) as error:
+                parse_args()
+        self.assertEqual(error.exception.code, 2)
+
     def test_category_batches_preserve_examples_and_shuffle_reproducibly(self):
         categories = [1] * 9 + [2] * 5 + [3] * 2
         sampler = CategoryBatchSampler(categories, batch_size=4, seed=42)
