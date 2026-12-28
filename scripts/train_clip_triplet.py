@@ -112,6 +112,11 @@ def parse_args():
         help="Seed used for repeatable sampling and batch order."
     )
     parser.add_argument(
+        "--init-seed",
+        type=int,
+        help="Override only the ViT starting weights while keeping --seed for data and batches."
+    )
+    parser.add_argument(
         "--device",
         choices=("auto", "cpu", "mps", "cuda"),
         default="auto",
@@ -151,6 +156,10 @@ def parse_args():
         parser.error("--embedding-size requires --model vit-b16-scratch.")
     if args.pooling is not None and args.model != VIT_MODEL_NAME:
         parser.error("--pooling requires --model vit-b16-scratch.")
+    if args.init_seed is not None and args.model != VIT_MODEL_NAME:
+        parser.error("--init-seed requires --model vit-b16-scratch.")
+    if args.init_seed is None:
+        args.init_seed = args.seed
     if args.pooling is None:
         args.pooling = VIT_DEFAULT_POOLING
     if args.model == VIT_MODEL_NAME and args.embedding_size is None:
@@ -585,9 +594,14 @@ def main() -> int:
 
         print(f"Initializing ViT-B/16 from random weights with {args.embedding_size} outputs.", flush=True)
         print(f"Pooling: {args.pooling}", flush=True)
-        model = ViTB16EmbeddingModel(
-            embedding_size=args.embedding_size, pooling=args.pooling
-        ).to(device)
+        print(f"Starting weights seed: {args.init_seed}", flush=True)
+        # Initialize on CPU without advancing the training random stream.
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(args.init_seed)
+            model = ViTB16EmbeddingModel(
+                embedding_size=args.embedding_size, pooling=args.pooling
+            )
+        model = model.to(device)
         processor = make_vit_image_processor()
         total_parameters = sum(parameter.numel() for parameter in model.parameters())
         trainable_parameters = total_parameters
@@ -712,6 +726,8 @@ def main() -> int:
         checkpoint["backbone_patch_weight_change"] = patch_weight_change
         checkpoint["embedding_size"] = model.visual_projection.out_features
         checkpoint["pooling"] = model.pooling
+        checkpoint["seed"] = args.seed
+        checkpoint["init_seed"] = args.init_seed
         checkpoint["model_state_dict"] = {
             key: tensor.detach().cpu() for key, tensor in model.state_dict().items()
         }
