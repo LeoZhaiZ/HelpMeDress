@@ -1172,3 +1172,43 @@ two top-ten hits, so im keeping CLS as the default for now.
 on the 200 tuning triplets the wrong item was only 0.00045 farther away on
 average with mean pooling. all 200 still missed the 0.2 margin. a correct
 item can still rank first even if it only beats the wrong one by a tiny bit.
+
+# December 28 - did i just get lucky with the starting weights?
+
+mean pooling got 3 extra top-five hits last time. i wanted to see if that
+still happened when i started the model over. changing `--seed` also changes
+which 200 triplets i tune on and how i group the batches, so i added
+`--init-seed` to change just the starting weights.
+
+i kept `--seed 42` and the same 2000 triplets. i checked that CLS and mean
+started with identical weights for each seed, and that all the runs used
+the same 500 batches in the same order. the model still gets to pick a
+different wrong garment from each batch as it learns.
+
+to repeat it, use the training command above with `--pooling cls` and
+`--pooling mean` for each of `--init-seed 43` and `--init-seed 44`. give
+each run its own `--output`. i saved both seeds in the new checkpoints.
+for the before scores i used `--untrained-seed` with the starting weight
+seed and the same pooling choice.
+
+these are top-five hits out of the same 500 development searches against
+5000 shop crops, with the category filter off. each search counts once if
+any of the first five results has the right `pair_id` and `style`.
+
+| starting seed | CLS before | CLS after | mean before | mean after | mean after minus CLS after |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 42 | 17 | 22 | 15 | 25 | +3 |
+| 43 | 21 | 22 | 17 | 24 | +2 |
+| 44 | 17 | 23 | 21 | 25 | +2 |
+
+the funny thing about seed 43 is CLS already got 21 right before training.
+after 500 updates it got 22. mean went from 17 to 24. i checked the actual
+searches too. 10 gained a match going from trained CLS to trained mean and
+8 lost one, which is how i ended up with only 2 extra hits.
+
+mean came out ahead on Recall@5 all three times. averaged across the runs
+thats 4.93% vs 4.47% for CLS. these are the same 500 searches repeated
+three times. on Recall@10 CLS got 36, 34 and 39 hits vs 34, 37 and 37 for
+mean. im keeping mean as the one to compare against for the next top-five
+experiment. all six trained models still missed the 0.2 margin on every
+one of the 200 tuning triplets.
