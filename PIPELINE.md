@@ -1281,3 +1281,110 @@ answer. i fixed that and reran it. now all 500 count and those 22 are misses.
 a crop and searches the whole gallery its 342/500, still 48 hits short.
 these scores are from the development set. i used the corrected report
 `clip_softmax_20000_b64_e3_category_filtered_500q.json`.
+
+# December 29 - training the scratch ViT on 5000 triplets
+
+i kept the original 2000 and sampled 3000 more from the 7744 complete
+triplets i had locally in the 20000 plan. i used seed 42 and checked all
+three garment ids against tuning. the two sets had zero identities in common.
+
+```bash
+p=data/processed
+python scripts/expand_vit_triplets.py \
+  --source "$p/deepfashion2_train_triplets_20000_planned.json" \
+  --previous "$p/deepfashion2_train_triplets_2000_vit_nested.json" \
+  --tuning "$p/deepfashion2_tuning_triplets.json" --limit 5000 --seed 42 \
+  --output "$p/deepfashion2_train_triplets_5000_vit_nested_local.json"
+```
+
+the local pool depends on which crops are downloaded. keep that output if
+you want the same rows later. i used the december 24 mean pooling command
+with this manifest and `--train-limit 5000`. 1250 updates later it got
+20 top-five hits. more data and updates alone didnt fix the tiny distances.
+
+next i took the earlier 2000-triplet model and saved its 768 numbers per crop
+right before the final layer. now i could train just that layer in bigger
+batches. i tried subtracting the average of the 13841 unique training crops
+so features common to nearly every garment had less influence on the angle.
+the checkpoint saves that average so uploads get the same subtraction.
+
+```bash
+python scripts/train_clip_triplet.py --model vit-b16-scratch --device cpu \
+  --vit-head-from "$p/checkpoints/vit_b16_triplet_2000_mean_category_batches_lr_1e-5.pt" \
+  --feature-cache data/cache/scratch_vit_frozen.sqlite3 --center-features \
+  --train-triplets "$p/deepfashion2_train_triplets_5000_vit_nested_local.json" \
+  --train-limit 5000 --tuning-limit 200 --batch-size 128 --seed 42 --epochs 10 \
+  --learning-rate 0.001 --loss batch-softmax --batch-by-category \
+  --output "$p/checkpoints/vit_b16_scratch_2000_centered_head_5000_b128_e10.pt"
+```
+
+with the same encoder and batch order i also tried dropping `--center-features`
+and adding `--whiten-pairs` to the centered run, each with its own output.
+whitening reduces the influence of directions that change a lot between
+photos of the same garment. that got 4 more top-ten matches but tied at 5.
+
+i then tried learning the whole 768 to 256 mapping directly from the 5000
+user and shop pairs. i looked for features that varied between garments and
+stayed consistent across the two photos. i fit the average and the mapping
+on training only. on the same 200 tuning queries against 400 shop photos i
+tried ridge values 0.1, 0.01 and 0.001. they got 24, 23 and 32 top-five hits
+compared to 17 with the centered layer. the ridge keeps tiny variations from
+getting amplified too much.
+
+```bash
+python scripts/fit_vit_projection.py \
+  --checkpoint "$p/checkpoints/vit_b16_triplet_2000_mean_category_batches_lr_1e-5.pt" \
+  --train-triplets "$p/deepfashion2_train_triplets_5000_vit_nested_local.json" \
+  --feature-cache data/cache/scratch_vit_frozen.sqlite3 --ridge 0.001 \
+  --output "$p/checkpoints/vit_b16_scratch_2000_paired_r001_5000_b128_e10.pt"
+```
+
+the paired run reused my naming pattern. the fit itself was one matrix
+calculation. the b128 and e10 in that filename apply to the earlier gradient
+runs. i checked all 198 backbone tensors against the original scratch weights
+after training on 2000 triplets. all 198 matched exactly.
+
+| scratch ViT-B/16, unfiltered development searches | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| 2000 triplets, original mean pooling | 2.2% | 5.0% | 6.8% |
+| 5000 triplets, whole model | 1.8% | 4.0% | 6.6% |
+| frozen encoder, new projection | 1.2% | 4.0% | 7.6% |
+| same projection training, centered | 3.4% | 6.8% | 9.6% |
+| centered and whitened using pair differences | 2.8% | 6.8% | 10.4% |
+| projection fitted from matching views | 3.0% | 8.0% | 12.2% |
+
+i counted a top-five hit once per search if the pair id and positive style
+matched. the paired fit gained 24 searches and lost 9 vs the 2000 run. thats
+40/500 instead of 25/500. for this comparison every query searched all 5000
+shop images. i picked the paired fit for the milestone check on reserved.
+
+```bash
+bench=data/processed/retrieval_benchmark_500q_5000g
+python scripts/compare_scratch_recall.py \
+  "$bench/vit_b16_scratch_2000_mean_category_batches_lr_1e-5_all_categories.json" \
+  "$bench/vit_b16_scratch_2000_paired_r001_5000_b128_e10_all_categories.json"
+```
+
+i locked the paired model before looking at reserved. i checked the two
+splits for overlap and found zero shared image ids and zero shared pair ids.
+all 500 searches and 5000 shop crops loaded in both runs.
+
+| frozen scratch ViT-B/16, 256 dimensions | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| reserved, category filter off | 25/500 (5.0%) | 43/500 (8.6%) | 59/500 (11.8%) |
+
+the target is 390/500 for Recall@5. thats 347 more than this run. im using
+development for further changes and treating this as a held-out score for
+this checkpoint only.
+
+```bash
+report="$bench/vit_b16_scratch_5000_paired_r001_reserved_all_categories.json"
+python scripts/evaluate_retrieval.py --model vit-b16-scratch \
+  --evaluation-dir "$bench/frozen_inputs/reserved" --query-limit 500 \
+  --gallery-limit 5000 --grid-count 0 \
+  --checkpoint "$p/checkpoints/vit_b16_scratch_2000_paired_r001_5000_b128_e10.pt" \
+  --output "$report"
+python scripts/compare_scratch_recall.py --inputs "$bench/frozen_inputs/reserved" "$report"
+```
+
+checkpoint sha256 `ea59846bb27b3cecb80a1c974169eb3cde81d86b4e0cd591fe7795afe1d06383`
