@@ -11,10 +11,30 @@ from scripts.train_clip_triplet import (
     collate_triplets,
     parse_args,
     validate_mining_labels,
+    whiten_training_pairs,
 )
 
 
 class TrainClipTripletTests(unittest.TestCase):
+    def test_pair_whitening_scales_only_from_selected_training_pairs(self):
+        dataset = unittest.mock.Mock()
+        dataset.image_path.side_effect = lambda index, role: (index, role)
+        dataset.cached_features = {
+            (0, "anchor"): torch.tensor([3., 0.]),
+            (1, "anchor"): torch.tensor([0., 1.]),
+            (2, "anchor"): torch.tensor([100., 200.]),
+            **{(i, "positive"): torch.zeros(2) for i in range(3)},
+        }
+        head = torch.nn.Linear(2, 2, bias=False)
+        with torch.no_grad():
+            head.weight.copy_(torch.eye(2))
+        ridge = whiten_training_pairs(torch, head, dataset, [0, 1])
+        self.assertAlmostEqual(ridge, 0.25)
+        torch.testing.assert_close(head.weight, torch.diag(torch.tensor([4.75, 0.75]).rsqrt()))
+        dataset.cached_features[0, "anchor"] = torch.zeros(2)
+        with self.assertRaisesRegex(ValueError, "variation"):
+            whiten_training_pairs(torch, head, dataset, [0])
+
     @patch("sys.stderr")
     def test_frozen_vit_requires_its_own_cache_and_destination(self, stderr):
         args = ["train", "--model", "vit-b16-scratch", "--vit-head-from", "source.pt"]

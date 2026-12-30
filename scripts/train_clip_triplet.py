@@ -40,6 +40,10 @@ def parse_args():
         help="Subtract the average training crop features before projecting a frozen ViT."
     )
     parser.add_argument(
+        "--whiten-pairs", action="store_true",
+        help="After frozen ViT training, downweight directions that vary across matching photos."
+    )
+    parser.add_argument(
         "--embedding-size",
         type=int,
         choices=VIT_EMBEDDING_SIZES,
@@ -190,8 +194,8 @@ def parse_args():
             resolve_from_project(args.feature_cache).resolve(),
         ):
             parser.error("Keep the input ViT checkpoint separate from the output and cache.")
-    elif args.center_features:
-        parser.error("--center-features requires --vit-head-from.")
+    elif args.center_features or args.whiten_pairs:
+        parser.error("--center-features and --whiten-pairs require --vit-head-from.")
     if args.embedding_size is not None and args.model != VIT_MODEL_NAME:
         parser.error("--embedding-size requires --model vit-b16-scratch.")
     if args.pooling is not None and args.model != VIT_MODEL_NAME:
@@ -584,6 +588,29 @@ def print_metrics(label: str, metrics: dict[str, float]):
         print(f"  Easy fallback negatives: {metrics['easy_fallback_fraction']:.1%}")
 
 
+def whiten_training_pairs(torch, projection, dataset, indexes):
+    """Fold regularized within-garment whitening into the existing projection."""
+    # The projection center cancels in a difference. Only selected training
+    # pairs enter the scatter matrix, even when the cache includes tuning rows.
+    with torch.no_grad():
+        differences = torch.stack([
+            dataset.cached_features[dataset.image_path(index, "anchor")]
+            - dataset.cached_features[dataset.image_path(index, "positive")]
+            for index in indexes
+        ])
+        weight = projection.weight.detach().cpu().double()
+        projected = differences.double() @ weight.T
+        scatter = projected.T @ projected / len(indexes)
+        eigenvalues, directions = torch.linalg.eigh(scatter)
+        ridge = 0.1 * eigenvalues.mean()
+        if not torch.isfinite(ridge) or ridge <= 0:
+            raise ValueError("Whitening needs nonzero variation between training pairs.")
+        scales = (eigenvalues.clamp_min(0) + ridge).rsqrt()
+        transform = (directions * scales) @ directions.T
+        projection.weight.copy_(transform @ weight)
+        return ridge.item()
+
+
 def main() -> int:
     args = parse_args()
 
@@ -770,6 +797,12 @@ def main() -> int:
         )
         print_metrics("Training metrics", training_metrics)
 
+    if args.whiten_pairs:
+        whitening_ridge = whiten_training_pairs(
+            torch, model.visual_projection, training_dataset, training_indexes
+        )
+        print(f"Training-pair whitening ridge: {whitening_ridge:.8f}")
+
     final_tuning_metrics = run_epoch(
         torch=torch,
         functional=functional,
@@ -822,6 +855,8 @@ def main() -> int:
             checkpoint["backbone_source"] = args.vit_head_from
             checkpoint["init_seed"] = source_metadata.get("init_seed")
             checkpoint["centered_features"] = model.visual_projection.center is not None
+            if args.whiten_pairs:
+                checkpoint["pair_whitening_ridge"] = whitening_ridge
         else:
             checkpoint["init_seed"] = args.init_seed
         checkpoint["model_state_dict"] = {
