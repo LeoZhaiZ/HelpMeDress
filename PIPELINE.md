@@ -1431,3 +1431,9 @@ python scripts/compare_scratch_recall.py \
 ```
 
 checkpoint sha256 `670676c1e95b80c640d78457f015a096ab48e636e9641b5afd23a215649980c9`
+
+# December 30 - more shop views
+
+i paired all local user and shop views of the same training garment. `--train-metadata data/processed/deepfashion2_train_metadata.json` gave me 43773 matches across 7817 garments.
+on the same 500 development searches, Recall@5 went from 48 hits to 53 (10.6%). adding `--balance-garments` got 49.
+best run so far is `vit_b16_scratch_all_views_patchstats_r001.pt` with 3.8% at 1 and 16.2% at 10.

@@ -1,8 +1,10 @@
 """Fit a shared 256D projection using paired user and shop crops of known garments."""
 
 import argparse
+import json
 import math
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,19 +37,78 @@ def select_pairs(dataset, held_out):
     return indexes
 
 
+def collect_views(metadata, training, held_out):
+    """Group distinct, local user and shop photos by training garment."""
+    eligible = {row["anchor"]["item_group_id"] for row in training}
+    if eligible & held_out:
+        raise ValueError("Training and tuning share a garment identity.")
+    groups = defaultdict(lambda: {"user": set(), "shop": set()})
+    for item in metadata:
+        identity = item.get("item_group_id")
+        domain = item.get("source_domain")
+        if identity not in eligible or domain not in ("user", "shop"):
+            continue
+        if item.get("split") != "train":
+            raise ValueError("Expected only training images for an eligible garment.")
+        path = ROOT / item["image_path"]
+        if is_local(path):
+            groups[identity][domain].add(path)
+    matches = [
+        (sorted(group["user"]), sorted(group["shop"]))
+        for _, group in sorted(groups.items()) if group["user"] and group["shop"]
+    ]
+    if len(matches) < 2:
+        raise ValueError("Need at least two training garments with both user and shop views.")
+    return matches
+
+
+def fit_multiview_projection(groups, features, width, ridge, *, balance=False):
+    """Compute the moments of all cross-view pairs without stacking duplicate images."""
+    import torch
+
+    counts = torch.tensor([(len(user), len(shop)) for user, shop in groups], dtype=torch.double)
+    mass = torch.ones(len(groups), dtype=torch.double) if balance else counts.prod(dim=1)
+    mass /= mass.sum()
+    views = []
+    for domain in (0, 1):
+        paths = [path for group in groups for path in group[domain]]
+        x = torch.stack([features[p] for p in paths]).double()
+        sizes = counts[:, domain]
+        index = torch.arange(len(groups)).repeat_interleave(sizes.long())
+        means = x.new_zeros((len(groups), x.size(1))).index_add_(0, index, x) / sizes[:, None]
+        views.append((x, means, (mass / sizes)[index, None]))
+
+    # For one garment, averaging x*y^T over every user/shop combination
+    # equals the outer product of its two domain means.
+    users, shops = (means for _, means, _ in views)
+    center = (mass @ (users + shops)) / 2
+    scatter = center.new_zeros((len(center), len(center)))
+    for x, _, weights in views:
+        centered = x - center
+        scatter += centered.T @ (weights * centered) / 2
+    cross = (users - center).T @ (mass[:, None] * (shops - center))
+    return projection_from_moments(center, scatter, (cross + cross.T) / 2, width, ridge)
+
+
 def fit_paired_projection(anchor, positive, width, ridge):
     """Find directions that vary across clothes and agree across views of one item."""
     import torch
 
     if anchor.shape != positive.shape or anchor.ndim != 2 or len(anchor) < 2:
         raise ValueError("Expected aligned matrices of at least two garment pairs.")
-    if not 0 < width <= anchor.shape[1] or not math.isfinite(ridge) or ridge <= 0:
-        raise ValueError("Choose a valid projection width and a positive finite ridge.")
     x, y = anchor.double(), positive.double()
     center = (x.mean(0) + y.mean(0)) / 2
     x, y = x - center, y - center
     scatter = (x.T @ x + y.T @ y) / (2 * len(x))
     agreement = (x.T @ y + y.T @ x) / (2 * len(x))
+    return projection_from_moments(center, scatter, agreement, width, ridge)
+
+
+def projection_from_moments(center, scatter, agreement, width, ridge):
+    import torch
+
+    if not 0 < width <= len(center) or not math.isfinite(ridge) or ridge <= 0:
+        raise ValueError("Choose a valid projection width and a positive finite ridge.")
     if not torch.isfinite(scatter).all() or scatter.trace() <= 0:
         raise ValueError("Expected finite training features with nonzero variation.")
 
@@ -67,9 +128,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True, type=Path)
     parser.add_argument("--train-triplets", required=True, type=Path)
-    parser.add_argument(
+    sources = parser.add_mutually_exclusive_group()
+    sources.add_argument(
+        "--train-metadata", type=Path,
+        help="Pair all local user and shop views of each training garment."
+    )
+    sources.add_argument(
         "--local-pairs-only", action="store_true",
         help="Use unique local user/shop pairs even when the negative crop is offline."
+    )
+    parser.add_argument(
+        "--balance-garments", action="store_true",
+        help="Give each garment equal total weight across its matches in --train-metadata."
     )
     parser.add_argument(
         "--tuning-triplets", type=Path,
@@ -87,6 +157,8 @@ def main():
         help="Device for extracting frozen features. Matrix fitting runs on CPU."
     )
     args = parser.parse_args()
+    if args.balance_garments and not args.train_metadata:
+        parser.error("--balance-garments requires --train-metadata.")
     if not math.isfinite(args.ridge) or args.ridge <= 0:
         parser.error("--ridge must be finite and positive.")
     if args.output.exists() or args.output.resolve() == args.feature_cache.resolve():
@@ -113,33 +185,54 @@ def main():
     training = FashionTripletDataset(args.train_triplets.resolve())
     indexes = list(range(len(training)))
     validate_mining_labels(training.triplets, indexes)
-    if args.local_pairs_only:
+    if args.local_pairs_only or args.train_metadata:
         tuning = FashionTripletDataset(args.tuning_triplets.resolve())
         held_out = {
             row[role]["item_group_id"]
             for row in tuning.triplets for role in ("anchor", "positive", "negative")
         }
+    if args.train_metadata:
+        groups = collect_views(json.loads(args.train_metadata.read_text()), training.triplets, held_out)
+        paths = {path for group in groups for domain in group for path in domain}
+        pair_count = sum(len(users) * len(shops) for users, shops in groups)
+        print(f"{pair_count} matches from {len(groups)} garments, {len(paths)} crops.", flush=True)
+    elif args.local_pairs_only:
         indexes = select_pairs(training, held_out)
         if len(indexes) < 2:
             parser.error("At least two distinct local garment pairs are required.")
         print(f"Selected {len(indexes)} local pairs from {len(training)} triplets.", flush=True)
-    anchors = [training.image_path(i, "anchor") for i in indexes]
-    positives = [training.image_path(i, "positive") for i in indexes]
+    if not args.train_metadata:
+        anchors = [training.image_path(i, "anchor") for i in indexes]
+        positives = [training.image_path(i, "positive") for i in indexes]
+        paths = set(anchors + positives)
+        pair_count = len(indexes)
     features = load_vision_features(
-        set(anchors + positives), args.feature_cache, model.vision_model.to(device),
+        paths, args.feature_cache, model.vision_model.to(device),
         make_vit_image_processor(), device, batch_size=32, vit_pooling=model.pooling,
     )
     model.cpu()
-    center, weight = fit_paired_projection(
-        torch.stack([features[path] for path in anchors]),
-        torch.stack([features[path] for path in positives]),
-        width, args.ridge,
-    )
+    if args.train_metadata:
+        center, weight = fit_multiview_projection(
+            groups, features, width, args.ridge, balance=args.balance_garments
+        )
+    else:
+        center, weight = fit_paired_projection(
+            torch.stack([features[path] for path in anchors]),
+            torch.stack([features[path] for path in positives]),
+            width, args.ridge,
+        )
     model.visual_projection.center = center
     with torch.no_grad():
         model.visual_projection.weight.copy_(weight)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     selection = {"pair_indexes": indexes} if args.local_pairs_only else {}
+    if args.train_metadata:
+        selection = {
+            "train_metadata": str(args.train_metadata),
+            "garment_count": len(groups),
+            "crop_count": len(paths),
+            "balance_garments": args.balance_garments,
+        }
     with args.output.open("xb") as output:
         torch.save({
             "model_name": VIT_MODEL_NAME,
@@ -147,13 +240,13 @@ def main():
             "pooling": model.pooling,
             "backbone_source": str(args.checkpoint),
             "train_triplets": str(args.train_triplets),
-            "training_pairs": len(indexes),
+            "training_pairs": pair_count,
             **selection,
             "projection_fit": "symmetric-pair-correlation",
             "ridge": args.ridge,
             "model_state_dict": model.state_dict(),
         }, output)
-    print(f"Saved projection from {len(indexes)} training pairs to {args.output}")
+    print(f"Saved projection from {pair_count} training pairs to {args.output}")
 
 
 if __name__ == "__main__":

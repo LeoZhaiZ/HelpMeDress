@@ -4,10 +4,50 @@ from unittest.mock import patch
 
 import torch
 
-from scripts.fit_vit_projection import fit_paired_projection, select_pairs
+from scripts.fit_vit_projection import (
+    collect_views, fit_multiview_projection, fit_paired_projection, select_pairs,
+)
 
 
 class PairedProjectionTests(unittest.TestCase):
+    @patch("scripts.fit_vit_projection.is_local", side_effect=lambda path: path.name != "offline")
+    def test_view_groups_only_use_train_identities_and_distinct_local_photos(self, local):
+        train = [{"anchor": {"item_group_id": group}} for group in ("a", "b", "c")]
+        rows = [
+            {"item_group_id": group, "source_domain": domain, "image_path": image, "split": "train"}
+            for group, domain, image in (
+                ("a", "user", "u1"), ("a", "user", "u1"), ("a", "shop", "s1"),
+                ("a", "shop", "s2"), ("b", "user", "u2"), ("b", "shop", "s3"),
+                ("c", "shop", "offline"), ("c", "user", "u3"),
+                ("tuning", "user", "u4"), ("tuning", "shop", "s4"),
+            )
+        ]
+        groups = collect_views(rows, train, {"tuning"})
+        self.assertEqual([(len(u), len(s)) for u, s in groups], [(1, 2), (1, 1)])
+        with self.assertRaisesRegex(ValueError, "tuning"):
+            collect_views(rows, train, {"a"})
+        with self.assertRaisesRegex(ValueError, "training images"):
+            collect_views(rows + [dict(rows[0], split="validation")], train, set())
+
+    def test_grouped_fit_matches_explicit_user_shop_combinations(self):
+        generator = torch.Generator().manual_seed(42)
+        features = {i: torch.randn(6, generator=generator) for i in range(10)}
+        groups = [([0, 1], [2, 3, 4]), ([5], [6]), ([7], [8, 9])]
+        for balance in (False, True):
+            # Repeat to six pairs per garment for the balanced reference.
+            pairs = []
+            for users, shops in groups:
+                matches = [(a, b) for a in users for b in shops]
+                copies = 6 // len(matches) if balance else 1
+                pairs.extend(matches * copies)
+            left, right = (torch.stack([features[p[i]] for p in pairs]) for i in (0, 1))
+            expected_center, expected = fit_paired_projection(left, right, 3, 0.001)
+            center, actual = fit_multiview_projection(groups, features, 3, 0.001, balance=balance)
+            with self.subTest(balance=balance):
+                torch.testing.assert_close(center, expected_center)
+                # Compare the metric since eigenvector signs can flip.
+                torch.testing.assert_close(actual.T @ actual, expected.T @ expected)
+
     @patch("scripts.fit_vit_projection.is_local", side_effect=lambda path: path != "offline")
     def test_selects_unique_local_matches_without_reading_negatives(self, local):
         dataset = SimpleNamespace(
