@@ -15,6 +15,23 @@ from scripts.train_clip_triplet import (
 
 
 class TrainClipTripletTests(unittest.TestCase):
+    @patch("sys.stderr")
+    def test_frozen_vit_requires_its_own_cache_and_destination(self, stderr):
+        args = ["train", "--model", "vit-b16-scratch", "--vit-head-from", "source.pt"]
+        for extra in (
+            ["--output", "result.pt"],
+            ["--feature-cache", "features.db"],
+            ["--feature-cache", "features.db", "--output", "source.pt"],
+            ["--feature-cache", "source.pt", "--output", "result.pt"],
+            ["--feature-cache", "features.db", "--output", "result.pt", "--pooling", "cls"],
+        ):
+            with self.subTest(extra=extra), patch("sys.argv", args + extra), self.assertRaises(SystemExit):
+                parse_args()
+        with patch("sys.argv", args + [
+            "--feature-cache", "features.db", "--output", "result.pt", "--center-features"
+        ]):
+            self.assertTrue(parse_args().center_features)
+
     def test_training_defaults_to_triplet_loss(self):
         with patch("sys.argv", ["train"]):
             self.assertEqual(parse_args().loss, "triplet")

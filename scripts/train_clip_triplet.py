@@ -32,6 +32,14 @@ def parse_args():
         help="Train CLIP's projection or train ViT-B/16 from scratch."
     )
     parser.add_argument(
+        "--vit-head-from",
+        help="Freeze this scratch ViT checkpoint and train its projection on cached features."
+    )
+    parser.add_argument(
+        "--center-features", action="store_true",
+        help="Subtract the average training crop features before projecting a frozen ViT."
+    )
+    parser.add_argument(
         "--embedding-size",
         type=int,
         choices=VIT_EMBEDDING_SIZES,
@@ -76,7 +84,7 @@ def parse_args():
     )
     parser.add_argument(
         "--feature-cache",
-        help="Optional SQLite path for reusing frozen CLIP vision features."
+        help="SQLite path for reusing frozen CLIP or scratch ViT image features."
     )
     parser.add_argument(
         "--epochs",
@@ -171,6 +179,19 @@ def parse_args():
             parser.error("--temperature must be finite and positive.")
     else:
         args.temperature = BATCH_SOFTMAX_TEMPERATURE
+    if args.vit_head_from:
+        if args.model != VIT_MODEL_NAME or not args.feature_cache or not args.output:
+            parser.error("--vit-head-from requires --model vit-b16-scratch, --feature-cache and --output.")
+        if any(value is not None for value in (args.pooling, args.embedding_size, args.init_seed)):
+            parser.error("The frozen ViT checkpoint determines pooling, embedding size and initialization.")
+        source = resolve_from_project(args.vit_head_from).resolve()
+        if source in (
+            resolve_from_project(args.output).resolve(),
+            resolve_from_project(args.feature_cache).resolve(),
+        ):
+            parser.error("Keep the input ViT checkpoint separate from the output and cache.")
+    elif args.center_features:
+        parser.error("--center-features requires --vit-head-from.")
     if args.embedding_size is not None and args.model != VIT_MODEL_NAME:
         parser.error("--embedding-size requires --model vit-b16-scratch.")
     if args.pooling is not None and args.model != VIT_MODEL_NAME:
@@ -194,8 +215,8 @@ def parse_args():
                 suffix += f"_{args.pooling}"
             checkpoint_name = f"vit_b16_triplet{suffix}_smoke.pt"
         args.output = f"data/processed/checkpoints/{checkpoint_name}"
-    if args.feature_cache and args.model == VIT_MODEL_NAME:
-        parser.error("--feature-cache requires a frozen CLIP backbone.")
+    if args.feature_cache and args.model == VIT_MODEL_NAME and not args.vit_head_from:
+        parser.error("--feature-cache requires --vit-head-from for a scratch ViT.")
     if (
         args.feature_cache
         and resolve_from_project(args.feature_cache).resolve()
@@ -635,7 +656,15 @@ def main() -> int:
         **loader_settings
     )
 
-    if args.model == VIT_MODEL_NAME:
+    if args.vit_head_from:
+        from src.vit_embedding import load_vit_checkpoint, make_vit_image_processor
+
+        model, source_metadata = load_vit_checkpoint(resolve_from_project(args.vit_head_from))
+        model = model.to(device)
+        processor = make_vit_image_processor()
+        trainable_parameters, total_parameters = freeze_everything_except_projection(model)
+        training_scope = f"projection only, frozen scratch ViT from {args.vit_head_from}"
+    elif args.model == VIT_MODEL_NAME:
         from src.vit_embedding import ViTB16EmbeddingModel, make_vit_image_processor
 
         print(f"Initializing ViT-B/16 from random weights with {args.embedding_size} outputs.", flush=True)
@@ -678,8 +707,17 @@ def main() -> int:
         }
         features = load_vision_features(
             image_paths, resolve_from_project(args.feature_cache),
-            model.vision_model, processor, device, batch_size=32
+            model.vision_model, processor, device, batch_size=32,
+            vit_pooling=model.pooling if args.vit_head_from else None,
         )
+        if args.center_features:
+            # One vote per distinct training crop. Never fit the mean on tuning or search.
+            training_paths = sorted({
+                training_dataset.image_path(index, role)
+                for index in training_indexes for role in TRIPLET_ROLES
+            })
+            center = torch.stack([features[path] for path in training_paths]).mean(dim=0)
+            model.visual_projection.center = center.to(device)
         training_dataset.cached_features = features
         tuning_dataset.cached_features = features
         processor = None
@@ -780,7 +818,12 @@ def main() -> int:
         checkpoint["embedding_size"] = model.visual_projection.out_features
         checkpoint["pooling"] = model.pooling
         checkpoint["seed"] = args.seed
-        checkpoint["init_seed"] = args.init_seed
+        if args.vit_head_from:
+            checkpoint["backbone_source"] = args.vit_head_from
+            checkpoint["init_seed"] = source_metadata.get("init_seed")
+            checkpoint["centered_features"] = model.visual_projection.center is not None
+        else:
+            checkpoint["init_seed"] = args.init_seed
         checkpoint["model_state_dict"] = {
             key: tensor.detach().cpu() for key, tensor in model.state_dict().items()
         }
