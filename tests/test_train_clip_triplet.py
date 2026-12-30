@@ -5,6 +5,7 @@ import torch
 
 from scripts.train_clip_triplet import (
     CategoryBatchSampler,
+    batch_softmax_loss,
     choose_in_batch_negatives,
     choose_subset_indexes,
     collate_triplets,
@@ -14,6 +15,81 @@ from scripts.train_clip_triplet import (
 
 
 class TrainClipTripletTests(unittest.TestCase):
+    def test_training_defaults_to_triplet_loss(self):
+        with patch("sys.argv", ["train"]):
+            self.assertEqual(parse_args().loss, "triplet")
+
+    def test_batch_softmax_temperature(self):
+        argv = ["train", "--loss", "batch-softmax"]
+        with patch("sys.argv", argv):
+            self.assertEqual(parse_args().temperature, 0.1)
+        with patch("sys.argv", argv + ["--temperature", "0.05"]):
+            self.assertEqual(parse_args().temperature, 0.05)
+
+    @patch("sys.stderr")
+    def test_temperature_requires_softmax_and_a_positive_finite_value(self, stderr):
+        for value in ("0", "-1", "nan", "inf"):
+            argv = ["train", "--loss", "batch-softmax", "--temperature", value]
+            with self.subTest(value=value), patch("sys.argv", argv), self.assertRaises(SystemExit):
+                parse_args()
+        with patch("sys.argv", ["train", "--temperature", "0.1"]), self.assertRaises(SystemExit):
+            parse_args()
+
+    def test_single_triplet_softmax_rewards_ranking_the_positive_first(self):
+        batch = {
+            "anchor_group_id": ["a"],
+            "positive_group_id": ["a"],
+            "negative_group_id": ["b"],
+            "source_category_id": [1],
+        }
+        anchor = torch.tensor([[1., 0.]])
+        other = torch.tensor([[0., 1.]])
+        correct = batch_softmax_loss(torch, torch.nn.functional, anchor, anchor, other, batch)
+        wrong = batch_softmax_loss(torch, torch.nn.functional, anchor, other, anchor, batch)
+        self.assertTrue(torch.isfinite(correct))
+        self.assertLess(correct.item(), wrong.item())
+
+    def test_batch_softmax_masks_other_categories_and_repeated_garments(self):
+        batch = {
+            "anchor_group_id": ["a", "a", "c"],
+            "positive_group_id": ["a", "a", "c"],
+            "negative_group_id": ["x", "y", "z"],
+            "source_category_id": [1, 1, 2],
+        }
+        anchor = torch.tensor([[1., 0.]] * 3)
+        positive = torch.tensor([[1., 0.]] * 3, requires_grad=True)
+        negative = torch.tensor([[0., 1.], [0.5, 0.866], [1., 0.]], requires_grad=True)
+        loss = batch_softmax_loss(
+            torch, torch.nn.functional, anchor, positive, negative, batch, temperature=1.
+        )
+        # First two queries each have two alternatives. The third has just its own.
+        expected = torch.logsumexp(torch.tensor([0., -1., -0.5]), dim=0)
+        torch.testing.assert_close(loss, (2 * expected + torch.log(torch.tensor(2.))) / 3)
+        loss.backward()
+        self.assertTrue((positive.grad[:, 0] < 0).all())
+        self.assertTrue((negative.grad[:, 0] > 0).all())
+
+    def test_batch_softmax_uses_other_pairs_as_negatives(self):
+        batch = {
+            "anchor_group_id": ["a", "b"],
+            "positive_group_id": ["a", "b"],
+            "negative_group_id": ["x", "a"],
+            "source_category_id": [1, 1],
+        }
+        anchor = torch.tensor([[1., 0.], [0., 1.]])
+        positive = anchor.clone().requires_grad_()
+        negative = -anchor
+        loss = batch_softmax_loss(torch, torch.nn.functional, anchor, positive, negative, batch)
+        loss.backward()
+        self.assertGreater(positive.grad[1, 0].item(), 0)
+
+    @patch("sys.stderr")
+    def test_batch_softmax_rejects_single_negative_mining(self, stderr):
+        argv = ["train", "--loss", "batch-softmax", "--negative-mining", "in-batch"]
+        with patch("sys.argv", argv), self.assertRaises(SystemExit) as error:
+            parse_args()
+        self.assertEqual(error.exception.code, 2)
+
     def test_vit_initialization_defaults_to_the_data_seed(self):
         with patch("sys.argv", ["train", "--model", "vit-b16-scratch", "--seed", "7"]):
             args = parse_args()

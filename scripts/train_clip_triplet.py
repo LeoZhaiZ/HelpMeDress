@@ -1,6 +1,7 @@
 """Train image embeddings on fashion triplets."""
 
 import argparse
+import math
 import random
 import sys
 from collections import defaultdict
@@ -17,6 +18,7 @@ from src.config import (
 )
 
 TRIPLET_ROLES = ("anchor", "positive", "negative")
+BATCH_SOFTMAX_TEMPERATURE = 0.1
 
 
 def parse_args():
@@ -95,6 +97,14 @@ def parse_args():
         help="Required cosine-distance gap between positive and negative."
     )
     parser.add_argument(
+        "--loss", choices=("triplet", "batch-softmax"), default="triplet",
+        help="Train on a single negative or rank the match against all eligible batch negatives."
+    )
+    parser.add_argument(
+        "--temperature", type=float,
+        help="Scale cosine scores for batch softmax. Lower values emphasize closer competitors (default 0.1)."
+    )
+    parser.add_argument(
         "--negative-mining",
         choices=("manifest", "in-batch", "semi-hard"),
         default="manifest",
@@ -152,6 +162,15 @@ def parse_args():
         parser.error("--learning-rate must be positive.")
     if args.margin < 0:
         parser.error("--margin cannot be negative.")
+    if args.loss == "batch-softmax" and args.negative_mining != "manifest":
+        parser.error("--loss batch-softmax already uses all eligible negatives. Omit --negative-mining.")
+    if args.temperature is not None:
+        if args.loss != "batch-softmax":
+            parser.error("--temperature requires --loss batch-softmax.")
+        if not math.isfinite(args.temperature) or args.temperature <= 0:
+            parser.error("--temperature must be finite and positive.")
+    else:
+        args.temperature = BATCH_SOFTMAX_TEMPERATURE
     if args.embedding_size is not None and args.model != VIT_MODEL_NAME:
         parser.error("--embedding-size requires --model vit-b16-scratch.")
     if args.pooling is not None and args.model != VIT_MODEL_NAME:
@@ -276,16 +295,35 @@ def validate_mining_labels(triplets: list[dict], indexes: list[int]) -> None:
             raise ValueError(f"Training triplet {index} needs matching source category IDs.")
 
 
-def choose_in_batch_negatives(torch, anchor, positive, negative, batch, *, semi_hard=False):
-    """Mine same-category shop crops with a different garment identity."""
-    candidates = torch.cat((negative, positive))
+def eligible_negatives(torch, batch, device):
+    """Match the candidate order used by both in-batch objectives."""
     candidate_groups = batch["negative_group_id"] + batch["positive_group_id"]
     categories = batch["source_category_id"]
-    allowed = torch.tensor([
+    return torch.tensor([
         [group != other_group and category == other_category
          for other_group, other_category in zip(candidate_groups, categories * 2)]
         for group, category in zip(batch["anchor_group_id"], categories)
-    ], device=anchor.device, dtype=torch.bool)
+    ], device=device, dtype=torch.bool)
+
+
+def batch_softmax_loss(
+    torch, functional, anchor, positive, negative, batch, temperature=BATCH_SOFTMAX_TEMPERATURE
+):
+    """Rank each paired positive against all eligible shop crops in this batch."""
+    candidates = torch.cat((negative, positive))
+    allowed = eligible_negatives(torch, batch, anchor.device)
+    similarities = (anchor @ candidates.T).masked_fill(~allowed, -torch.inf)
+    # Include the paired positive exactly once, even if its identity repeats.
+    correct = (anchor * positive).sum(dim=1, keepdim=True)
+    logits = torch.cat((correct, similarities), dim=1) / temperature
+    targets = torch.zeros(len(anchor), dtype=torch.long, device=anchor.device)
+    return functional.cross_entropy(logits, targets)
+
+
+def choose_in_batch_negatives(torch, anchor, positive, negative, batch, *, semi_hard=False):
+    """Mine same-category shop crops with a different garment identity."""
+    candidates = torch.cat((negative, positive))
+    allowed = eligible_negatives(torch, batch, anchor.device)
 
     with torch.no_grad():
         similarities = anchor @ candidates.T
@@ -394,6 +432,8 @@ def run_epoch(
     optimizer=None,
     log_every: int = 5,
     negative_mining: str = "manifest",
+    objective: str = "triplet",
+    temperature: float = BATCH_SOFTMAX_TEMPERATURE,
 ) -> dict[str, float]:
     """Train when an optimizer is provided; otherwise only measure loss."""
     is_training = optimizer is not None
@@ -434,6 +474,7 @@ def run_epoch(
                     torch, anchor, positive, negative, batch, semi_hard=semi_hard
                 )
                 total_replacements += replaced
+            # Keep the triplet distances and margin diagnostics comparable across runs.
             loss, positive_distances, negative_distances, losses = (
                 cosine_triplet_loss(
                     torch=torch,
@@ -444,6 +485,11 @@ def run_epoch(
                     margin=margin
                 )
             )
+
+            if objective == "batch-softmax":
+                loss = batch_softmax_loss(
+                    torch, functional, anchor, positive, negative, batch, temperature
+                )
 
         if is_training:
             # Backpropagation follows every operation that produced `loss`
@@ -553,7 +599,7 @@ def main() -> int:
         args.seed + 1
     )
     mine_negatives = args.negative_mining != "manifest"
-    if mine_negatives:
+    if mine_negatives or args.loss == "batch-softmax":
         validate_mining_labels(training_dataset.triplets, training_indexes)
 
     generator = torch.Generator().manual_seed(args.seed)
@@ -660,6 +706,8 @@ def main() -> int:
         margin=args.margin
     )
     print_metrics("Tuning metrics before training", baseline_metrics)
+    if args.loss == "batch-softmax":
+        print("Training with batch softmax. Tuning uses fixed triplet loss.")
     if mine_negatives:
         print(f"Mining {args.negative_mining} same-category negatives. Tuning uses fixed triplets.")
     if args.batch_by_category:
@@ -679,6 +727,8 @@ def main() -> int:
             optimizer=optimizer,
             log_every=args.log_every,
             negative_mining=args.negative_mining,
+            objective=args.loss,
+            temperature=args.temperature,
         )
         print_metrics("Training metrics", training_metrics)
 
@@ -716,6 +766,9 @@ def main() -> int:
     }
     if mine_negatives:
         checkpoint["negative_mining"] = args.negative_mining
+    if args.loss == "batch-softmax":
+        checkpoint["loss"] = args.loss
+        checkpoint["temperature"] = args.temperature
     if args.batch_by_category:
         checkpoint["batch_by_category"] = True
     if args.model == VIT_MODEL_NAME:
