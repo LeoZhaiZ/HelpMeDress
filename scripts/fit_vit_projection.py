@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.config import VIT_MODEL_NAME, VIT_POOLING_MODES
+
 
 def fit_paired_projection(anchor, positive, width, ridge):
     """Find directions that vary across clothes and agree across views of one item."""
@@ -45,30 +47,47 @@ def main():
     parser.add_argument("--feature-cache", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--ridge", type=float, default=0.001)
+    parser.add_argument(
+        "--pooling", choices=VIT_POOLING_MODES, help="Override the checkpoint's token pooling."
+    )
+    parser.add_argument(
+        "--device", choices=("cpu", "mps", "cuda"), default="cpu",
+        help="Device for extracting frozen features. Matrix fitting runs on CPU."
+    )
     args = parser.parse_args()
+    if not math.isfinite(args.ridge) or args.ridge <= 0:
+        parser.error("--ridge must be finite and positive.")
     if args.output.exists() or args.output.resolve() == args.feature_cache.resolve():
         parser.error("Choose a fresh output path separate from the cache.")
 
     import torch
-    from scripts.train_clip_triplet import validate_mining_labels
-    from src.config import VIT_MODEL_NAME
+    from scripts.train_clip_triplet import choose_device, validate_mining_labels
     from src.training_data import FashionTripletDataset
     from src.vision_cache import load_vision_features
-    from src.vit_embedding import load_vit_checkpoint, make_vit_image_processor
+    from src.vit_embedding import (
+        GarmentProjection, load_vit_checkpoint, make_vit_image_processor, pooled_width,
+    )
 
     model, _ = load_vit_checkpoint(args.checkpoint)
     width = model.visual_projection.out_features
     if width != 256:
         parser.error("This scratch ViT benchmark requires 256 outputs.")
+    if args.pooling and model.pooling != args.pooling:
+        model.pooling = args.pooling
+        model.visual_projection = GarmentProjection(
+            pooled_width(model.vision_model.config.hidden_size, model.pooling), width
+        )
+    device = choose_device(torch, args.device)
     training = FashionTripletDataset(args.train_triplets.resolve())
     indexes = list(range(len(training)))
     validate_mining_labels(training.triplets, indexes)
     anchors = [training.image_path(i, "anchor") for i in indexes]
     positives = [training.image_path(i, "positive") for i in indexes]
     features = load_vision_features(
-        set(anchors + positives), args.feature_cache, model.vision_model,
-        make_vit_image_processor(), torch.device("cpu"), batch_size=32, vit_pooling=model.pooling,
+        set(anchors + positives), args.feature_cache, model.vision_model.to(device),
+        make_vit_image_processor(), device, batch_size=32, vit_pooling=model.pooling,
     )
+    model.cpu()
     center, weight = fit_paired_projection(
         torch.stack([features[path] for path in anchors]),
         torch.stack([features[path] for path in positives]),

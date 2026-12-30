@@ -14,8 +14,17 @@ from src.config import (
 VIT_IMAGE_SIZE = 224
 
 
+def pooled_width(hidden_size: int, pooling: str) -> int:
+    """Count the encoder features before the final search projection."""
+    return hidden_size * 2 if pooling == "mean-std" else hidden_size
+
+
 def pool_vit_tokens(hidden_states: torch.Tensor, pooling: str) -> torch.Tensor:
     """Use the same token selection in image search and cached training."""
+    if pooling == "mean-std":
+        patches = hidden_states[:, 1:]
+        # Every crop has the full patch grid. A constant feature has zero spread.
+        return torch.cat((patches.mean(dim=1), patches.std(dim=1, correction=0)), dim=-1)
     if pooling == "mean":
         return hidden_states[:, 1:].mean(dim=1)
     if pooling == "cls":
@@ -58,7 +67,7 @@ class ViTB16EmbeddingModel(torch.nn.Module):
             intermediate_size=3072,
         )
         self.vision_model = ViTModel(config, add_pooling_layer=False)
-        self.visual_projection = GarmentProjection(config.hidden_size, embedding_size)
+        self.visual_projection = GarmentProjection(pooled_width(config.hidden_size, pooling), embedding_size)
 
     def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
         hidden_states = self.vision_model(pixel_values=pixel_values).last_hidden_state

@@ -124,11 +124,32 @@ class EmbedCheckpointTests(unittest.TestCase):
         for pooling, expected in (
             ("cls", hidden[:, 0]),
             ("mean", torch.tensor([[3., 5.], [5., 8.]])),
+            ("mean-std", torch.tensor([[3., 5., 2., 3.], [5., 8., 2., 2.]])),
         ):
             with self.subTest(pooling=pooling):
                 model = ViTB16EmbeddingModel(pooling=pooling)
                 model.visual_projection = torch.nn.Identity()
                 torch.testing.assert_close(model(pixel_values=hidden), expected)
+
+    @patch("src.vit_embedding.ViTModel")
+    def test_patch_statistics_preserve_256_outputs_and_reload(self, backbone):
+        model = ViTB16EmbeddingModel(pooling="mean-std")
+        self.assertEqual(model.visual_projection.in_features, 1536)
+        model.visual_projection.center = torch.randn(1536)
+        # Identical patches have zero spread. Gradients must stay finite.
+        tokens = torch.ones(2, 4, 768, requires_grad=True)
+        backbone.return_value.return_value = SimpleNamespace(last_hidden_state=tokens)
+        output = model(tokens)
+        self.assertEqual(output.shape, (2, 256))
+        output.sum().backward()
+        self.assertTrue(torch.isfinite(tokens.grad).all())
+        path = self.root / "patch_stats.pt"
+        torch.save({
+            "model_name": VIT_MODEL_NAME, "pooling": "mean-std",
+            "model_state_dict": model.state_dict(),
+        }, path)
+        restored, _ = load_vit_checkpoint(path)
+        torch.testing.assert_close(restored(tokens), output)
 
     @patch("src.vit_embedding.ViTModel", return_value=torch.nn.Identity())
     def test_vit_restores_checkpoint_pooling_and_rejects_unknown_modes(self, backbone):

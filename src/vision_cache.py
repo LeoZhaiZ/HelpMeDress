@@ -55,6 +55,10 @@ def load_vision_features(
 ) -> dict[Path, torch.Tensor]:
     """Read current features and encode only missing or changed source images."""
     width = vision_model.config.hidden_size
+    if vit_pooling is not None:
+        from src.vit_embedding import pool_vit_tokens, pooled_width
+
+        width = pooled_width(width, vit_pooling)
     encoder = encoder_cache_key(vision_model, processor, device, vit_pooling=vit_pooling)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     features = {}
@@ -112,8 +116,6 @@ def load_vision_features(
                 if vit_pooling is None:
                     pooled = output.pooler_output
                 else:
-                    from src.vit_embedding import pool_vit_tokens
-
                     pooled = pool_vit_tokens(output.last_hidden_state, vit_pooling)
                 pooled = pooled.contiguous().cpu().float()
                 del output

@@ -51,7 +51,10 @@ class VisionCacheTests(unittest.TestCase):
                 torch.testing.assert_close(load("mean"), torch.tensor([2., 3., 4.]))
                 torch.testing.assert_close(load("cls"), tokens[0, 0])
                 torch.testing.assert_close(load("mean"), torch.tensor([2., 3., 4.]))
-                self.assertEqual(encode.call_count, 2)
+                expected = torch.tensor([2., 3., 4., 1., 1., 1.])
+                torch.testing.assert_close(load("mean-std"), expected)
+                torch.testing.assert_close(load("mean-std"), expected)
+                self.assertEqual(encode.call_count, 3)
 
     def test_retries_a_read_that_changes_the_image_version(self):
         with tempfile.TemporaryDirectory() as directory:

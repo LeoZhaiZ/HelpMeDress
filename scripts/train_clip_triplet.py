@@ -52,7 +52,7 @@ def parse_args():
     parser.add_argument(
         "--pooling",
         choices=VIT_POOLING_MODES,
-        help="ViT-B/16 image summary: use the CLS token (default) or average the patch tokens."
+        help="ViT-B/16 image summary: CLS token (default), patch mean or patch mean and spread."
     )
     parser.add_argument(
         "--train-triplets",
