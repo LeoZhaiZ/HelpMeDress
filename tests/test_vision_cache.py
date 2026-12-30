@@ -34,6 +34,25 @@ class PixelProcessor:
 
 
 class VisionCacheTests(unittest.TestCase):
+    def test_scratch_pooling_modes_use_distinct_cache_entries(self):
+        encoder = TinyEncoder()
+        processor = PixelProcessor()
+        with tempfile.TemporaryDirectory() as folder:
+            image = Path(folder) / "shirt.png"
+            Image.new("RGB", (2, 2), (1, 2, 3)).save(image)
+            def load(pooling):
+                return load_vision_features(
+                    [image], Path(folder) / "features.sqlite3", encoder, processor,
+                    torch.device("cpu"), batch_size=1, vit_pooling=pooling
+                )[image]
+
+            tokens = torch.tensor([[[9., 8., 7.], [1., 2., 3.], [3., 4., 5.]]])
+            with patch.object(encoder, "forward", return_value=SimpleNamespace(last_hidden_state=tokens)) as encode:
+                torch.testing.assert_close(load("mean"), torch.tensor([2., 3., 4.]))
+                torch.testing.assert_close(load("cls"), tokens[0, 0])
+                torch.testing.assert_close(load("mean"), torch.tensor([2., 3., 4.]))
+                self.assertEqual(encode.call_count, 2)
+
     def test_retries_a_read_that_changes_the_image_version(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

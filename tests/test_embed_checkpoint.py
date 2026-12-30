@@ -12,6 +12,25 @@ from src.vit_embedding import ViTB16EmbeddingModel, load_vit_checkpoint
 
 
 class EmbedCheckpointTests(unittest.TestCase):
+    @patch("src.vit_embedding.ViTModel")
+    def test_centered_vit_projection_matches_cached_and_image_paths_after_reload(self, backbone):
+        model = ViTB16EmbeddingModel(pooling="mean")
+        projection = model.visual_projection
+        projection.center = torch.randn(projection.in_features)
+        patches = torch.randn(2, 3, projection.in_features)
+        backbone.return_value.return_value = SimpleNamespace(last_hidden_state=patches)
+        path = self.root / "centered.pt"
+        torch.save({
+            "model_name": VIT_MODEL_NAME,
+            "pooling": "mean",
+            "model_state_dict": model.state_dict(),
+        }, path)
+        restored, _ = load_vit_checkpoint(path)
+        cached = patches[:, 1:].mean(dim=1)
+        expected = (cached - projection.center) @ projection.weight.T
+        torch.testing.assert_close(restored(patches), expected)
+        torch.testing.assert_close(restored.visual_projection(cached), expected)
+
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary_directory.name)

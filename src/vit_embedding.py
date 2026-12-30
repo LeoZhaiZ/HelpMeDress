@@ -14,6 +14,28 @@ from src.config import (
 VIT_IMAGE_SIZE = 224
 
 
+def pool_vit_tokens(hidden_states: torch.Tensor, pooling: str) -> torch.Tensor:
+    """Use the same token selection in image search and cached training."""
+    if pooling == "mean":
+        return hidden_states[:, 1:].mean(dim=1)
+    if pooling == "cls":
+        return hidden_states[:, 0]
+    raise ValueError(f"Unsupported ViT pooling mode: {pooling}")
+
+
+class GarmentProjection(torch.nn.Linear):
+    """Optionally subtract a fixed training-set mean before projection."""
+
+    def __init__(self, in_features, out_features):
+        super().__init__(in_features, out_features, bias=False)
+        self.register_buffer("center", None)
+
+    def forward(self, features):
+        if self.center is not None:
+            features = features - self.center
+        return super().forward(features)
+
+
 class ViTB16EmbeddingModel(torch.nn.Module):
     def __init__(
         self,
@@ -36,18 +58,11 @@ class ViTB16EmbeddingModel(torch.nn.Module):
             intermediate_size=3072,
         )
         self.vision_model = ViTModel(config, add_pooling_layer=False)
-        self.visual_projection = torch.nn.Linear(
-            config.hidden_size, embedding_size, bias=False
-        )
+        self.visual_projection = GarmentProjection(config.hidden_size, embedding_size)
 
     def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
         hidden_states = self.vision_model(pixel_values=pixel_values).last_hidden_state
-        # Token zero summarizes the image. Tokens 1 onward correspond to its patches.
-        if self.pooling == "mean":
-            features = hidden_states[:, 1:].mean(dim=1)
-        else:
-            features = hidden_states[:, 0]
-        return self.visual_projection(features)
+        return self.visual_projection(pool_vit_tokens(hidden_states, self.pooling))
 
 
 def make_vit_image_processor():
@@ -69,6 +84,8 @@ def load_vit_checkpoint(checkpoint_path: Path) -> tuple[ViTB16EmbeddingModel, di
         embedding_size=checkpoint.get("embedding_size", VIT_EMBEDDING_SIZE),
         pooling=checkpoint.get("pooling", VIT_DEFAULT_POOLING),
     )
+    if "visual_projection.center" in state:
+        model.visual_projection.center = torch.zeros(model.visual_projection.in_features)
     try:
         model.load_state_dict(state, strict=True)
     except RuntimeError as error:

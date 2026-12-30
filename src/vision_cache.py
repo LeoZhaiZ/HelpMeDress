@@ -1,4 +1,4 @@
-"""Persist pooled frozen-encoder features for projection-only CLIP training."""
+"""Persist pooled vision features for training a projection on frozen weights."""
 
 import hashlib
 import json
@@ -11,7 +11,7 @@ import torch
 from PIL import Image
 
 
-def encoder_cache_key(vision_model, processor, device) -> str:
+def encoder_cache_key(vision_model, processor, device, *, vit_pooling=None) -> str:
     """Identify the encoder and preprocessing independently of the projection."""
     settings = {
         "encoder": type(vision_model).__qualname__,
@@ -22,6 +22,8 @@ def encoder_cache_key(vision_model, processor, device) -> str:
         "pillow": PIL.__version__,
         "device": str(device),
     }
+    if vit_pooling is not None:
+        settings["vit_pooling"] = vit_pooling
     digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode())
     for name, weight in vision_model.state_dict().items():
         tensor = weight.detach().cpu().contiguous()
@@ -48,11 +50,12 @@ def read_stable_image(path: Path) -> tuple[Image.Image, tuple[int, int]]:
 
 
 def load_vision_features(
-    image_paths, cache_path: Path, vision_model, processor, device, batch_size: int
+    image_paths, cache_path: Path, vision_model, processor, device, batch_size: int,
+    *, vit_pooling=None
 ) -> dict[Path, torch.Tensor]:
     """Read current features and encode only missing or changed source images."""
     width = vision_model.config.hidden_size
-    encoder = encoder_cache_key(vision_model, processor, device)
+    encoder = encoder_cache_key(vision_model, processor, device, vit_pooling=vit_pooling)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     features = {}
     missing = []
@@ -105,7 +108,15 @@ def load_vision_features(
                 pixels = processor(
                     images=images, return_tensors="pt"
                 ).pixel_values.to(device)
-                pooled = vision_model(pixel_values=pixels).pooler_output.cpu().float()
+                output = vision_model(pixel_values=pixels)
+                if vit_pooling is None:
+                    pooled = output.pooler_output
+                else:
+                    from src.vit_embedding import pool_vit_tokens
+
+                    pooled = pool_vit_tokens(output.last_hidden_state, vit_pooling)
+                pooled = pooled.contiguous().cpu().float()
+                del output
 
             rows = []
             for path, version, feature in zip(batch, versions, pooled, strict=True):
