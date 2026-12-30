@@ -1388,3 +1388,46 @@ python scripts/compare_scratch_recall.py --inputs "$bench/frozen_inputs/reserved
 ```
 
 checkpoint sha256 `ea59846bb27b3cecb80a1c974169eb3cde81d86b4e0cd591fe7795afe1d06383`
+
+# December 30 - keeping the variation between patches
+
+266 of the 460 searches i missed didnt even have the right category in
+the first five. i tried keeping two summaries of the 196 patches. the mean
+describes whats there on average and the standard deviation measures how
+much it changes across the crop. the projection takes 1536 inputs now and
+still outputs 256 numbers. all 198 encoder tensors matched the scratch run.
+
+the first try got one extra hit. then i realized this fit only reads the
+user photo and matching shop photo. if the wrong shirt is offline i can
+still use the pair. i got 12421 distinct local matches across 6388 garment
+identities, with zero identities shared with tuning. the checkpoint stores
+the selected row indexes because the locally available files can change.
+
+| development, 500 searches against 5000 shop crops, all categories | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| patch average, 5000 pairs | 3.0% | 8.0% | 12.2% |
+| average and spread, 5000 pairs | 2.2% | 8.2% | 13.2% |
+| average and spread, 12421 pairs | 3.2% | 9.6% | 14.8% |
+
+the last row gained 25 top-five hits and lost 17 vs the first one. i kept
+the ridge at 0.001 and the category filter off. the 8.6% reserved result
+above belongs to the previous checkpoint. i left reserved alone this time.
+
+```bash
+p=data/processed
+b="$p/retrieval_benchmark_500q_5000g"
+ckpt="$p/checkpoints/vit_b16_scratch_local_pairs_patchstats_r001.pt"
+report="$b/vit_b16_scratch_local_pairs_patchstats_r001_all_categories.json"
+python scripts/fit_vit_projection.py \
+  --checkpoint "$p/checkpoints/vit_b16_triplet_2000_mean_category_batches_lr_1e-5.pt" \
+  --train-triplets "$p/deepfashion2_train_triplets.json" --local-pairs-only \
+  --feature-cache data/cache/scratch_vit_frozen.sqlite3 --pooling mean-std \
+  --device mps --ridge 0.001 --output "$ckpt"
+python scripts/evaluate_retrieval.py --model vit-b16-scratch \
+  --evaluation-dir "$b/frozen_inputs/development" --query-limit 500 \
+  --gallery-limit 5000 --grid-count 0 --checkpoint "$ckpt" --output "$report"
+python scripts/compare_scratch_recall.py \
+  "$b/vit_b16_scratch_2000_paired_r001_5000_b128_e10_all_categories.json" "$report"
+```
+
+checkpoint sha256 `670676c1e95b80c640d78457f015a096ab48e636e9641b5afd23a215649980c9`
