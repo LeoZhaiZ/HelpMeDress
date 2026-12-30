@@ -10,6 +10,29 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.config import VIT_MODEL_NAME, VIT_POOLING_MODES
+from scripts.expand_vit_triplets import is_local
+
+
+def select_pairs(dataset, held_out):
+    """Select matching crops without requiring the unused negative to be downloaded."""
+    available = {}
+    seen = set()
+    indexes = []
+    for index, row in enumerate(dataset.triplets):
+        identity = row["anchor"]["item_group_id"]
+        if identity in held_out:
+            raise ValueError("Training and tuning share a garment identity.")
+        pair = dataset.image_path(index, "anchor"), dataset.image_path(index, "positive")
+        if pair in seen:
+            continue
+        seen.add(pair)
+        for path in pair:
+            if path not in available:
+                available[path] = is_local(path)
+        if not all(available[path] for path in pair):
+            continue
+        indexes.append(index)
+    return indexes
 
 
 def fit_paired_projection(anchor, positive, width, ridge):
@@ -44,6 +67,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True, type=Path)
     parser.add_argument("--train-triplets", required=True, type=Path)
+    parser.add_argument(
+        "--local-pairs-only", action="store_true",
+        help="Use unique local user/shop pairs even when the negative crop is offline."
+    )
+    parser.add_argument(
+        "--tuning-triplets", type=Path,
+        default=ROOT / "data/processed/deepfashion2_tuning_triplets.json",
+        help="Exclude tuning identities when selecting local pairs."
+    )
     parser.add_argument("--feature-cache", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--ridge", type=float, default=0.001)
@@ -81,6 +113,16 @@ def main():
     training = FashionTripletDataset(args.train_triplets.resolve())
     indexes = list(range(len(training)))
     validate_mining_labels(training.triplets, indexes)
+    if args.local_pairs_only:
+        tuning = FashionTripletDataset(args.tuning_triplets.resolve())
+        held_out = {
+            row[role]["item_group_id"]
+            for row in tuning.triplets for role in ("anchor", "positive", "negative")
+        }
+        indexes = select_pairs(training, held_out)
+        if len(indexes) < 2:
+            parser.error("At least two distinct local garment pairs are required.")
+        print(f"Selected {len(indexes)} local pairs from {len(training)} triplets.", flush=True)
     anchors = [training.image_path(i, "anchor") for i in indexes]
     positives = [training.image_path(i, "positive") for i in indexes]
     features = load_vision_features(
@@ -97,6 +139,7 @@ def main():
     with torch.no_grad():
         model.visual_projection.weight.copy_(weight)
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    selection = {"pair_indexes": indexes} if args.local_pairs_only else {}
     with args.output.open("xb") as output:
         torch.save({
             "model_name": VIT_MODEL_NAME,
@@ -104,12 +147,13 @@ def main():
             "pooling": model.pooling,
             "backbone_source": str(args.checkpoint),
             "train_triplets": str(args.train_triplets),
-            "training_pairs": len(training),
+            "training_pairs": len(indexes),
+            **selection,
             "projection_fit": "symmetric-pair-correlation",
             "ridge": args.ridge,
             "model_state_dict": model.state_dict(),
         }, output)
-    print(f"Saved projection from {len(training)} training pairs to {args.output}")
+    print(f"Saved projection from {len(indexes)} training pairs to {args.output}")
 
 
 if __name__ == "__main__":

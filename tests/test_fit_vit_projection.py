@@ -1,11 +1,27 @@
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import torch
 
-from scripts.fit_vit_projection import fit_paired_projection
+from scripts.fit_vit_projection import fit_paired_projection, select_pairs
 
 
 class PairedProjectionTests(unittest.TestCase):
+    @patch("scripts.fit_vit_projection.is_local", side_effect=lambda path: path != "offline")
+    def test_selects_unique_local_matches_without_reading_negatives(self, local):
+        dataset = SimpleNamespace(
+            triplets=[{"anchor": {"item_group_id": "shirt"}}] * 4,
+            image_path=lambda i, role: {
+                "anchor": ["user1", "user1", "user2", "user3"],
+                "positive": ["shop1", "shop1", "offline", "shop1"],
+            }[role][i],
+        )
+        self.assertEqual(select_pairs(dataset, set()), [0, 3])
+        self.assertEqual(local.call_count, 5)
+        with self.assertRaisesRegex(ValueError, "tuning"):
+            select_pairs(dataset, {"shirt"})
+
     def test_retains_shared_signal_and_discards_reversed_feature(self):
         left = torch.tensor([[1., 1.], [-1., 1.], [1., -1.], [-1., -1.]])
         right = left * torch.tensor([1., -1.])
