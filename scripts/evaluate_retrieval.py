@@ -342,8 +342,12 @@ def calculate_recall(
     query_results = []
 
     gallery_identities = [garment_identity(item) for item in gallery]
+    available_identities = set(gallery_identities)
     for query, query_embedding in zip(queries, query_embeddings):
         correct_identity = garment_identity(query)
+        # Establish eligibility against the full gallery. Filtering can cause a miss.
+        if correct_identity is None or correct_identity not in available_identities:
+            continue
         query_category = query.get("cls")
 
         if category_filter:
@@ -357,12 +361,6 @@ def calculate_recall(
             )
         else:
             candidate_indices = np.arange(len(gallery), dtype=np.int64)
-
-        if not any(
-            gallery_identities[index] == correct_identity
-            for index in candidate_indices
-        ):
-            continue
 
         # The vectors are normalized, so their dot product is cosine
         # similarity. Every eligible gallery vector is compared with this query.
@@ -658,6 +656,9 @@ def main() -> int:
         "skipped_gallery_items": skipped_gallery,
         "missing_gallery_categories": missing_gallery_categories,
         "category_filter": args.category_filter,
+        "filter_excluded_all_positives": sum(
+            result["first_correct_rank"] is None for result in query_results
+        ),
         "recall_at_1": recall[1],
         "recall_at_5": recall[5],
         "recall_at_10": recall[10],
