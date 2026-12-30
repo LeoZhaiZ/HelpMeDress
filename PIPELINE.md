@@ -1212,3 +1212,72 @@ three times. on Recall@10 CLS got 36, 34 and 39 hits vs 34, 37 and 37 for
 mean. im keeping mean as the one to compare against for the next top-five
 experiment. all six trained models still missed the 0.2 margin on every
 one of the 200 tuning triplets.
+
+# December 29 - giving the model more shirts to choose from
+
+i used to pick one wrong shop photo for each user photo. now with
+`--loss batch-softmax --batch-by-category` i ask the model to put the
+right shirt ahead of all the other shirts in the batch. i skip extra photos
+of the same garment so i dont teach it to push a real match away.
+
+for each query i divide the cosine scores by 0.1, apply softmax and take
+the negative log of the probability assigned to the right photo. if the
+model gives all 8 photos the same score, it gives the right one 1/8 too.
+the 0.2 margin still lets me compare the same 200 tuning triplets.
+
+i kept the 500 development searches, 5000 shop crops and category filter off.
+here's what i used for the first clip run.
+
+```bash
+python scripts/train_clip_triplet.py --model clip --device cpu \
+  --train-triplets data/processed/deepfashion2_train_triplets_20000_planned.json \
+  --train-limit 20000 --tuning-limit 200 --batch-size 64 --seed 42 --epochs 3 \
+  --learning-rate 1e-4 --loss batch-softmax --batch-by-category \
+  --feature-cache data/cache/clip_vision_features.sqlite3 \
+  --output data/processed/checkpoints/clip_softmax_20000_b64_e3.pt
+```
+
+| CLIP projection on 20000 triplets | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| previous triplet run | 35.2% | 53.8% | 62.0% |
+| batch softmax, 64 per batch, 3 epochs | 49.2% | 68.4% | 74.0% |
+| batch softmax, 128 per batch, 6 epochs | 49.0% | 67.6% | 73.8% |
+
+the first one gained 85 top-five matches and lost 12 vs the old checkpoint.
+i changed the batch size and number of passes along with the loss for clip
+so this measures the full training setup. doubling both kept the number of
+updates about the same. tuning loss dropped from 0.0177 to 0.0167 and i
+still lost 4 searches in the top five.
+
+for the scratch ViT i could isolate the loss. i reused the seed 42 mean
+pooling run above with 2000 triplets, batches of 4 and one epoch. i swapped
+`--negative-mining in-batch` for `--loss batch-softmax` and saved it as
+`vit_b16_triplet_2000_mean_softmax_seed_42.pt`.
+
+| ViT-B/16 from scratch, 256 dimensions | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| hardest wrong garment in the batch | 2.2% | 5.0% | 6.8% |
+| batch softmax | 0.8% | 4.4% | 5.6% |
+| batch softmax, `--temperature 0.05` | 0.8% | 4.2% | 5.8% |
+
+i thought i fixed it when the average distance gap on the tuning set went
+from 0.00045 to 0.1127. then i checked the searches. 7 gained a match and
+10 lost one. the model can get better at beating one wrong shirt and still
+get buried under other shirts in the shop.
+
+halving the temperature made the closest wrong items count more. that run
+got 21 top-five hits. im keeping the 25-hit triplet run for scratch ViT.
+
+i also tried the 64 per batch clip checkpoint with `--category-filter`.
+the evaluator skipped 22 searches where the category removed every right
+answer. i fixed that and reran it. now all 500 count and those 22 are misses.
+
+| using the dataset category | Recall@1 | Recall@5 | Recall@10 |
+| --- | ---: | ---: | ---: |
+| previous CLIP projection | 54.4% | 73.6% | 80.4% |
+| CLIP batch softmax, 64 per batch | 65.2% | 79.6% | 85.6% |
+
+398/500 clears 78% when the category is given. if someone just uploads
+a crop and searches the whole gallery its 342/500, still 48 hits short.
+these scores are from the development set. i used the corrected report
+`clip_softmax_20000_b64_e3_category_filtered_500q.json`.

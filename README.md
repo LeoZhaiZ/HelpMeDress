@@ -26,10 +26,9 @@ see [PIPELINE.md](PIPELINE.md).
 
 ## Training Status
 
-The application defaults to pretrained `openai/clip-vit-base-patch32`.
-`scripts/train_clip_triplet.py` freezes the ViT backbone, updates the visual
-projection with triplet loss, and saves a checkpoint. The evaluator and the
-application can both load that projection.
+The app defaults to pretrained CLIP. The trainer updates CLIP’s projection
+or trains ViT-B/16 from scratch. Use `--loss batch-softmax --batch-by-category`
+to rank each match against other garments in its batch.
 
 For a small training smoke test using the identity-separated manifests:
 
