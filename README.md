@@ -69,7 +69,12 @@ so the original baseline measurements are not overwritten.
 
 ## Run the local demo
 
-Open Docker Desktop, then run this from the project root:
+For the **scratch ViT**, run `bash scripts/run_demo.sh --vit`. The first launch
+needs the local `vit_b16_scratch_agreement15_patchstats_r001.pt` checkpoint and
+the prepared shop catalog. It indexes the shop photos in embedded Qdrant
+under `data/processed/qdrant_vit_demo`. Stop the demo before reindexing.
+
+For the **CLIP demo**, open Docker Desktop and run this from the project root:
 
 ```bash
 bash scripts/run_demo.sh

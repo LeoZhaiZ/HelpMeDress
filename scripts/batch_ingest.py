@@ -39,7 +39,13 @@ def parse_args():
         type=int,
         help="Optional maximum number of metadata records to attempt."
     )
-    parser.add_argument(
+    rebuild = parser.add_mutually_exclusive_group()
+    rebuild.add_argument(
+        "--if-empty",
+        action="store_true",
+        help="Leave an existing populated collection alone when launching the local demo."
+    )
+    rebuild.add_argument(
         "--reset",
         action="store_true",
         help="Delete and recreate the Qdrant collection before ingestion."
@@ -85,7 +91,7 @@ def main():
     successful_count = 0
     skipped_count = 0
 
-    # Load CLIP once, then reuse the same model for every image batch.
+    # Reuse the catalog's image encoder for every batch.
     embedding_service, search_service = create_catalog_services()
 
     if args.reset:
@@ -94,6 +100,9 @@ def main():
     search_service.create_collection_if_needed(
         vector_size=embedding_service.get_embedding_size()
     )
+    if args.if_empty and search_service.count_points() > 0:
+        print("Demo catalog already indexed.")
+        return
 
     for batch_start in range(0, total_attempted, args.batch_size):
         batch_items = catalog_items[

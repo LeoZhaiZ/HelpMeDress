@@ -4,7 +4,24 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 demo_python=${HELPMEDRESS_PYTHON:-"$HOME/.venvs/HelpMeDress/bin/python"}
-export HELPMEDRESS_CLIP_CHECKPOINT=data/processed/checkpoints/clip_triplet_5000.pt
+if [[ $# -gt 1 || ( $# -eq 1 && "${1:-}" != --vit ) ]]; then
+    echo "Usage: bash scripts/run_demo.sh [--vit]" >&2
+    exit 1
+fi
+if [[ ${1:-} == --vit ]]; then
+    export HELPMEDRESS_VIT_CHECKPOINT=${HELPMEDRESS_VIT_CHECKPOINT:-data/processed/checkpoints/vit_b16_scratch_agreement15_patchstats_r001.pt}
+    export HELPMEDRESS_QDRANT_PATH=${HELPMEDRESS_QDRANT_PATH:-data/processed/qdrant_vit_demo}
+fi
+if [[ -n "${HELPMEDRESS_VIT_CHECKPOINT:-}" ]]; then
+    if [[ -n "${HELPMEDRESS_CLIP_CHECKPOINT:-}" ]]; then
+        echo "Choose either HELPMEDRESS_VIT_CHECKPOINT or HELPMEDRESS_CLIP_CHECKPOINT." >&2
+        exit 1
+    fi
+    demo_checkpoint=$HELPMEDRESS_VIT_CHECKPOINT
+else
+    export HELPMEDRESS_CLIP_CHECKPOINT=${HELPMEDRESS_CLIP_CHECKPOINT:-data/processed/checkpoints/clip_triplet_5000.pt}
+    demo_checkpoint=$HELPMEDRESS_CLIP_CHECKPOINT
+fi
 api_port=8001
 export HELPMEDRESS_API_URL="http://127.0.0.1:$api_port"
 
@@ -13,8 +30,8 @@ if [[ ! -x "$demo_python" ]]; then
     exit 1
 fi
 
-if [[ ! -r "$HELPMEDRESS_CLIP_CHECKPOINT" ]]; then
-    echo "Demo checkpoint missing at $HELPMEDRESS_CLIP_CHECKPOINT." >&2
+if [[ ! -r "$demo_checkpoint" ]]; then
+    echo "Demo checkpoint missing at $demo_checkpoint." >&2
     exit 1
 fi
 
@@ -23,9 +40,14 @@ if curl -s --max-time 2 "$HELPMEDRESS_API_URL/health" >/dev/null; then
     exit 1
 fi
 
-if ! docker compose up -d qdrant; then
+if [[ -z "${HELPMEDRESS_QDRANT_PATH:-}" ]] && ! docker compose up -d qdrant; then
     echo "Could not start Qdrant. Check that Docker is running and try again." >&2
     exit 1
+fi
+
+if [[ ${1:-} == --vit ]]; then
+    "$demo_python" scripts/batch_ingest.py --if-empty \
+        --metadata data/processed/deepfashion2_demo_shop_catalog.json
 fi
 
 "$demo_python" -m uvicorn src.api:app --host 127.0.0.1 --port "$api_port" &

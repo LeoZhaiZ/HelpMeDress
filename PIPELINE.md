@@ -1443,3 +1443,6 @@ best run so far is `vit_b16_scratch_all_views_patchstats_r001.pt` with 3.8% at 1
 on the same 500 development searches, `--agreement-power 1.5 --store-reference-users` took Recall@5 from 53 to 56 hits.
 with `--calibrate-gallery` i subtracted half the average of each shop crop's 20 closest training-user scores. that got 63 hits (12.6%).
 checkpoint `vit_b16_scratch_agreement15_patchstats_r001.pt` got 5.6% at 1 and 19.2% at 10 with calibration on.
+
+`bash scripts/run_demo.sh --vit` uses the scratch model and a separate local shop index.
+i stored the adjustment as one extra Qdrant number. the app search matched all 500 development top fives in order.

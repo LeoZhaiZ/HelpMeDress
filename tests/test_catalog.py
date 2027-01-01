@@ -7,12 +7,51 @@ from unittest.mock import patch
 import torch
 
 from src.catalog import PROJECT_ROOT, create_catalog_services
-from src.config import CLIP_MODEL_NAME, QDRANT_COLLECTION_NAME
+from src.config import CLIP_MODEL_NAME, QDRANT_COLLECTION_NAME, VIT_MODEL_NAME
 
 
 @patch("src.catalog.VectorSearchService")
 @patch("src.catalog.EmbeddingService")
 class CatalogConfigurationTests(unittest.TestCase):
+    def test_vit_collection_tracks_encoder_pooling_and_reference_bank(self, embed, search):
+        network = torch.nn.Linear(2, 2)
+        network.pooling = "mean-std"
+        network.register_buffer("reference_users", torch.eye(2).repeat(10, 1), persistent=False)
+        embed.return_value.model = network
+
+        def collection():
+            create_catalog_services()
+            return search.call_args.kwargs["collection_name"]
+
+        with patch.dict(os.environ, {
+            "HELPMEDRESS_VIT_CHECKPOINT": "scratch.pt", "HELPMEDRESS_CLIP_CHECKPOINT": ""
+        }):
+            first = collection()
+            embed.assert_called_once_with(
+                checkpoint_path=PROJECT_ROOT / "scratch.pt", model_name=VIT_MODEL_NAME
+            )
+            self.assertTrue(first.startswith(QDRANT_COLLECTION_NAME + "_vit_"))
+            self.assertEqual(search.call_args.kwargs["reference_users"].shape, (20, 2))
+            with patch.dict(os.environ, {"HELPMEDRESS_VIT_CHECKPOINT": "copy.pt"}):
+                self.assertEqual(first, collection())
+            with torch.no_grad():
+                network.weight.add_(1)
+            second = collection()
+            self.assertNotEqual(first, second)
+            network.pooling = "mean"
+            third = collection()
+            self.assertNotEqual(second, third)
+            network.reference_users = None
+            self.assertNotEqual(third, collection())
+
+    def test_conflicting_models_fail_before_loading(self, embed, search):
+        with patch.dict(os.environ, {
+            "HELPMEDRESS_VIT_CHECKPOINT": "scratch.pt", "HELPMEDRESS_CLIP_CHECKPOINT": "clip.pt"
+        }), self.assertRaisesRegex(ValueError, "checkpoint"):
+            create_catalog_services()
+        embed.assert_not_called()
+        search.assert_not_called()
+
     def test_default_uses_the_existing_pretrained_collection(
         self, embedding_service, search_service
     ):
