@@ -1,3 +1,4 @@
+import math
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -5,11 +6,26 @@ from unittest.mock import patch
 import torch
 
 from scripts.fit_vit_projection import (
-    collect_views, fit_multiview_projection, fit_paired_projection, select_pairs,
+    collect_views, fit_multiview_projection, fit_paired_projection, projection_from_moments, select_pairs,
 )
 
 
 class PairedProjectionTests(unittest.TestCase):
+    def test_higher_power_emphasizes_stable_cross_view_directions(self):
+        center = torch.zeros(3, dtype=torch.double)
+        scatter = torch.eye(3, dtype=torch.double)
+        agreement = torch.diag(torch.tensor([-0.2, 0.25, 1.], dtype=torch.double))
+        args = (center, scatter, agreement, 3, 0.001)
+        _, original = projection_from_moments(*args)
+        _, stronger = projection_from_moments(*args, agreement_power=1.5)
+        for weight, ratio in ((original, 0.5), (stronger, 0.125)):
+            norms = weight.norm(dim=0)
+            self.assertEqual(norms[0], 0.)
+            self.assertAlmostEqual((norms[1] / norms[2]).item(), ratio, places=6)
+        for bad in (0, -1, math.inf, math.nan):
+            with self.subTest(power=bad), self.assertRaisesRegex(ValueError, "power"):
+                projection_from_moments(*args, agreement_power=bad)
+
     @patch("scripts.fit_vit_projection.is_local", side_effect=lambda path: path.name != "offline")
     def test_view_groups_only_use_train_identities_and_distinct_local_photos(self, local):
         train = [{"anchor": {"item_group_id": group}} for group in ("a", "b", "c")]

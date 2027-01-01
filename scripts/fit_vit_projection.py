@@ -62,7 +62,7 @@ def collect_views(metadata, training, held_out):
     return matches
 
 
-def fit_multiview_projection(groups, features, width, ridge, *, balance=False):
+def fit_multiview_projection(groups, features, width, ridge, *, balance=False, agreement_power=0.5):
     """Compute the moments of all cross-view pairs without stacking duplicate images."""
     import torch
 
@@ -87,10 +87,12 @@ def fit_multiview_projection(groups, features, width, ridge, *, balance=False):
         centered = x - center
         scatter += centered.T @ (weights * centered) / 2
     cross = (users - center).T @ (mass[:, None] * (shops - center))
-    return projection_from_moments(center, scatter, (cross + cross.T) / 2, width, ridge)
+    return projection_from_moments(
+        center, scatter, (cross + cross.T) / 2, width, ridge, agreement_power
+    )
 
 
-def fit_paired_projection(anchor, positive, width, ridge):
+def fit_paired_projection(anchor, positive, width, ridge, *, agreement_power=0.5):
     """Find directions that vary across clothes and agree across views of one item."""
     import torch
 
@@ -101,14 +103,16 @@ def fit_paired_projection(anchor, positive, width, ridge):
     x, y = x - center, y - center
     scatter = (x.T @ x + y.T @ y) / (2 * len(x))
     agreement = (x.T @ y + y.T @ x) / (2 * len(x))
-    return projection_from_moments(center, scatter, agreement, width, ridge)
+    return projection_from_moments(center, scatter, agreement, width, ridge, agreement_power)
 
 
-def projection_from_moments(center, scatter, agreement, width, ridge):
+def projection_from_moments(center, scatter, agreement, width, ridge, agreement_power=0.5):
     import torch
 
     if not 0 < width <= len(center) or not math.isfinite(ridge) or ridge <= 0:
         raise ValueError("Choose a valid projection width and a positive finite ridge.")
+    if not math.isfinite(agreement_power) or agreement_power <= 0:
+        raise ValueError("Agreement power must be finite and positive.")
     if not torch.isfinite(scatter).all() or scatter.trace() <= 0:
         raise ValueError("Expected finite training features with nonzero variation.")
 
@@ -120,7 +124,11 @@ def projection_from_moments(center, scatter, agreement, width, ridge):
     scores, basis = torch.linalg.eigh(whiten @ agreement @ whiten)
     if scores[-1] <= 0:
         raise ValueError("No positively correlated directions in the training pairs.")
-    weights = whiten @ basis[:, -width:] * scores[-width:].clamp_min(0).sqrt()
+    # A larger exponent discounts directions that agree only weakly between views.
+    scale = scores[-width:].clamp_min(0).pow(agreement_power)
+    weights = whiten @ basis[:, -width:] * scale
+    if not torch.isfinite(weights.float()).all() or not weights.float().any():
+        raise ValueError("Agreement power produced unusable projection weights.")
     return center.float(), weights.T.contiguous().float()
 
 
@@ -150,6 +158,14 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--ridge", type=float, default=0.001)
     parser.add_argument(
+        "--agreement-power", type=float, default=0.5,
+        help="Exponent for positive user/shop agreement scores (default: square root)."
+    )
+    parser.add_argument(
+        "--store-reference-users", action="store_true",
+        help="Save unique training user vectors for optional gallery calibration."
+    )
+    parser.add_argument(
         "--pooling", choices=VIT_POOLING_MODES, help="Override the checkpoint's token pooling."
     )
     parser.add_argument(
@@ -157,6 +173,10 @@ def main():
         help="Device for extracting frozen features. Matrix fitting runs on CPU."
     )
     args = parser.parse_args()
+    if not math.isfinite(args.agreement_power) or args.agreement_power <= 0:
+        parser.error("--agreement-power must be finite and positive.")
+    if args.store_reference_users and not args.train_metadata:
+        parser.error("--store-reference-users requires --train-metadata.")
     if args.balance_garments and not args.train_metadata:
         parser.error("--balance-garments requires --train-metadata.")
     if not math.isfinite(args.ridge) or args.ridge <= 0:
@@ -213,13 +233,14 @@ def main():
     model.cpu()
     if args.train_metadata:
         center, weight = fit_multiview_projection(
-            groups, features, width, args.ridge, balance=args.balance_garments
+            groups, features, width, args.ridge, balance=args.balance_garments,
+            agreement_power=args.agreement_power
         )
     else:
         center, weight = fit_paired_projection(
             torch.stack([features[path] for path in anchors]),
             torch.stack([features[path] for path in positives]),
-            width, args.ridge,
+            width, args.ridge, agreement_power=args.agreement_power,
         )
     model.visual_projection.center = center
     with torch.no_grad():
@@ -233,6 +254,12 @@ def main():
             "crop_count": len(paths),
             "balance_garments": args.balance_garments,
         }
+    if args.store_reference_users:
+        users = sorted({path for user_paths, _ in groups for path in user_paths})
+        with torch.no_grad():
+            projected = model.visual_projection(torch.stack([features[p] for p in users]))
+            selection["reference_users"] = torch.nn.functional.normalize(projected, dim=1)
+            selection["reference_user_count"] = len(users)
     with args.output.open("xb") as output:
         torch.save({
             "model_name": VIT_MODEL_NAME,
@@ -244,6 +271,7 @@ def main():
             **selection,
             "projection_fit": "symmetric-pair-correlation",
             "ridge": args.ridge,
+            "agreement_power": args.agreement_power,
             "model_state_dict": model.state_dict(),
         }, output)
     print(f"Saved projection from {pair_count} training pairs to {args.output}")

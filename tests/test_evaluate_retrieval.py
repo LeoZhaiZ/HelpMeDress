@@ -2,10 +2,37 @@ import unittest
 
 import numpy as np
 
-from scripts.evaluate_retrieval import calculate_recall
+from scripts.evaluate_retrieval import calculate_recall, gallery_penalties
 
 
 class RetrievalTests(unittest.TestCase):
+    def test_gallery_calibration_uses_nearest_training_vectors_across_batches(self):
+        users = np.array([[1., 0.]] * 20 + [[0., 1.]], dtype=np.float32)
+        gallery = np.array([[1., 0.]] * 128 + [[0., 1.]], dtype=np.float32)
+        penalties = gallery_penalties(gallery, users)
+        np.testing.assert_allclose(penalties[:128], 0.5)
+        self.assertAlmostEqual(penalties[128], 0.025)
+        for bad in (users[:19], users * 2, users[:, :1]):
+            with self.subTest(shape=bad.shape), self.assertRaises(ValueError):
+                gallery_penalties(gallery, bad)
+
+    def test_penalty_changes_ranking_while_preserving_cosine_and_query_count(self):
+        queries = [{"pair_id": 1, "style": 1}]
+        gallery = [{"pair_id": i, "style": 1} for i in range(2, 7)] + queries
+        q = np.array([[1., 0.]])
+        g = np.array([[1., 0.]] * 5 + [[0.8, 0.6]])
+        baseline, _, _ = calculate_recall(queries, q, gallery, g)
+        calibrated, _, rows = calculate_recall(
+            queries, q, gallery, g, penalties=np.array([0.4] * 5 + [0.1])
+        )
+        self.assertEqual(baseline[5], 0.)
+        self.assertEqual(calibrated[5], 1.)
+        top = rows[0]["top_results"][0]
+        self.assertAlmostEqual(top["similarity_score"], 0.7)
+        self.assertAlmostEqual(top["cosine_similarity"], 0.8)
+        with self.assertRaisesRegex(ValueError, "per gallery"):
+            calculate_recall(queries, q, gallery, g, penalties=np.zeros(1))
+
     def test_filtering_out_every_match_counts_as_a_miss(self):
         gallery = [
             {"pair_id": 7, "style": 1, "category_id": 3},

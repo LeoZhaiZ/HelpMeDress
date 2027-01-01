@@ -61,6 +61,10 @@ def parse_args():
         help="Number of garment crops embedded together (default: 32)."
     )
     parser.add_argument(
+        "--calibrate-gallery", action="store_true",
+        help="Discount gallery crops that also score highly against training user photos."
+    )
+    parser.add_argument(
         "--category-filter",
         action="store_true",
         help="Compare each query only with gallery items in its category."
@@ -111,6 +115,8 @@ def parse_args():
         parser.error("--batch-size must be greater than zero.")
     if args.grid_count < 0:
         parser.error("--grid-count cannot be negative.")
+    if args.calibrate_gallery and (args.model != VIT_MODEL_NAME or not args.checkpoint):
+        parser.error("--calibrate-gallery needs a scratch ViT checkpoint with reference users.")
     if args.untrained_seed is not None and args.model != VIT_MODEL_NAME:
         parser.error("--untrained-seed is only available with --model vit-b16-scratch.")
     if args.embedding_size is not None and args.untrained_seed is None:
@@ -328,12 +334,37 @@ def embed_items(
     )
 
 
+REFERENCE_NEIGHBORS = 20
+GALLERY_PENALTY_WEIGHT = 0.5
+
+
+def gallery_penalties(gallery_embeddings: np.ndarray, reference_users: np.ndarray) -> np.ndarray:
+    """Estimate a shop crop's typical high score using only frozen training queries."""
+    if (
+        reference_users.ndim != 2 or len(reference_users) < REFERENCE_NEIGHBORS
+        or reference_users.shape[1] != gallery_embeddings.shape[1]
+        or not np.isfinite(reference_users).all()
+        or not np.allclose(np.linalg.norm(reference_users, axis=1), 1., atol=1e-4)
+    ):
+        raise ValueError("Expected at least 20 normalized training vectors with the gallery width.")
+    penalties = np.empty(len(gallery_embeddings), dtype=np.float32)
+    # Bound memory rather than holding the entire catalog by training set matrix.
+    for start in range(0, len(gallery_embeddings), 128):
+        scores = gallery_embeddings[start:start + 128] @ reference_users.T
+        scores.partition(-REFERENCE_NEIGHBORS, axis=1)
+        penalties[start:start + len(scores)] = (
+            GALLERY_PENALTY_WEIGHT * scores[:, -REFERENCE_NEIGHBORS:].mean(axis=1)
+        )
+    return penalties
+
+
 def calculate_recall(
     queries: list[dict],
     query_embeddings: np.ndarray,
     gallery: list[dict],
     gallery_embeddings: np.ndarray,
-    category_filter: bool = False
+    category_filter: bool = False,
+    penalties: np.ndarray | None = None,
 ) -> tuple[dict[int, float], dict[int, int], list[dict]]:
     """Compare each query with every gallery vector and calculate Recall@K."""
     recall_levels = (1, 5, 10)
@@ -341,6 +372,8 @@ def calculate_recall(
     evaluated_queries = 0
     query_results = []
 
+    if penalties is not None and (penalties.shape != (len(gallery),) or not np.isfinite(penalties).all()):
+        raise ValueError("Provide one finite adjustment per gallery item.")
     gallery_identities = [garment_identity(item) for item in gallery]
     available_identities = set(gallery_identities)
     for query, query_embedding in zip(queries, query_embeddings):
@@ -362,14 +395,9 @@ def calculate_recall(
         else:
             candidate_indices = np.arange(len(gallery), dtype=np.int64)
 
-        # The vectors are normalized, so their dot product is cosine
-        # similarity. Every eligible gallery vector is compared with this query.
-        candidate_scores = (
-            gallery_embeddings[candidate_indices] @ query_embedding
-        )
-        ranked_indices = candidate_indices[np.argsort(-candidate_scores)]
-
         similarity_scores = gallery_embeddings @ query_embedding
+        scores = similarity_scores if penalties is None else similarity_scores - penalties
+        ranked_indices = candidate_indices[np.argsort(-scores[candidate_indices])]
 
         first_correct_rank = next(
             (
@@ -393,7 +421,7 @@ def calculate_recall(
             gallery_item = gallery[gallery_index]
             top_results.append({
                 "rank": rank,
-                "similarity_score": float(similarity_scores[gallery_index]),
+                "similarity_score": float(scores[gallery_index]),
                 "is_correct": (
                     gallery_identities[gallery_index] == correct_identity
                 ),
@@ -403,6 +431,10 @@ def calculate_recall(
                 "style": gallery_item.get("style"),
                 "category_id": gallery_item.get("category_id")
             })
+
+            if penalties is not None:
+                top_results[-1]["cosine_similarity"] = float(similarity_scores[gallery_index])
+                top_results[-1]["gallery_penalty"] = float(penalties[gallery_index])
 
         query_results.append({
             "query_image_id": query.get("query_image_id"),
@@ -602,6 +634,12 @@ def main() -> int:
             model_suffix += f"_untrained_seed_{args.untrained_seed}"
     else:
         model_suffix = "_trained" if checkpoint_path is not None else ""
+    references = getattr(embedding_service.model, "reference_users", None)
+    if args.calibrate_gallery:
+        if references is None:
+            print("Refit the scratch projection with --store-reference-users to calibrate.")
+            return 1
+        model_suffix += "_calibrated"
     category_suffix = "_category_filtered" if args.category_filter else ""
     result_suffix = f"{model_suffix}{category_suffix}"
     output_path = resolve_from_project(
@@ -627,12 +665,16 @@ def main() -> int:
         label="queries"
     )
 
+    penalties = None
+    if args.calibrate_gallery:
+        penalties = gallery_penalties(gallery_embeddings, references.detach().cpu().float().numpy())
     recall, hit_counts, query_results = calculate_recall(
         queries=query_items,
         query_embeddings=query_embeddings,
         gallery=gallery_items,
         gallery_embeddings=gallery_embeddings,
-        category_filter=args.category_filter
+        category_filter=args.category_filter,
+        penalties=penalties,
     )
 
     evaluated_query_count = len(query_results)
@@ -666,6 +708,12 @@ def main() -> int:
     }
     if args.model == VIT_MODEL_NAME:
         results["pooling"] = embedding_service.model.pooling
+    if args.calibrate_gallery:
+        results["gallery_calibration"] = {
+            "training_users": len(references),
+            "neighbors": REFERENCE_NEIGHBORS,
+            "weight": GALLERY_PENALTY_WEIGHT,
+        }
     if args.untrained_seed is not None:
         results["untrained_seed"] = args.untrained_seed
 

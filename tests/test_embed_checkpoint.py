@@ -12,6 +12,25 @@ from src.vit_embedding import ViTB16EmbeddingModel, load_vit_checkpoint
 
 
 class EmbedCheckpointTests(unittest.TestCase):
+    @patch("src.vit_embedding.ViTModel", return_value=torch.nn.Identity())
+    def test_vit_reference_users_are_available_for_ranking_and_excluded_from_metadata(self, encoder):
+        model = ViTB16EmbeddingModel()
+        path = self.root / "references.pt"
+        state = {
+            "model_name": VIT_MODEL_NAME,
+            "model_state_dict": model.state_dict(),
+            "reference_user_count": 20,
+            "reference_users": torch.eye(20, 256),
+        }
+        torch.save(state, path)
+        restored, metadata = load_vit_checkpoint(path)
+        torch.testing.assert_close(restored.reference_users, state["reference_users"])
+        self.assertNotIn("reference_users", metadata)
+        self.assertNotIn("reference_users", restored.state_dict())
+        torch.save(dict(state, reference_users=torch.ones(20, 8)), path)
+        with self.assertRaisesRegex(ValueError, "reference"):
+            load_vit_checkpoint(path)
+
     @patch("src.vit_embedding.ViTModel")
     def test_centered_vit_projection_matches_cached_and_image_paths_after_reload(self, backbone):
         model = ViTB16EmbeddingModel(pooling="mean")

@@ -95,6 +95,17 @@ def load_vit_checkpoint(checkpoint_path: Path) -> tuple[ViTB16EmbeddingModel, di
     )
     if "visual_projection.center" in state:
         model.visual_projection.center = torch.zeros(model.visual_projection.in_features)
+    references = checkpoint.pop("reference_users", None)
+    if references is not None:
+        if (
+            not isinstance(references, torch.Tensor) or references.ndim != 2
+            or references.shape[1] != model.visual_projection.out_features
+            or len(references) != checkpoint.get("reference_user_count")
+            or not references.is_floating_point() or not torch.isfinite(references).all()
+        ):
+            raise ValueError("Invalid training reference vectors in ViT checkpoint.")
+        # Keep vectors out of JSON reports and out of the encoder's cache key.
+        model.register_buffer("reference_users", references, persistent=False)
     try:
         model.load_state_dict(state, strict=True)
     except RuntimeError as error:
