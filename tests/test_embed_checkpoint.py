@@ -9,7 +9,8 @@ from PIL import Image
 
 from src.config import CLIP_MODEL_NAME, VIT_MODEL_NAME
 from src.embed import EmbeddingService, load_visual_projection_checkpoint
-from src.vit_embedding import ViTB16EmbeddingModel, load_vit_checkpoint
+from src.garment_details import DETAIL_WIDTH, garment_details
+from src.vit_embedding import ViTB16EmbeddingModel, load_vit_checkpoint, pool_vit_tokens
 
 
 class EmbedCheckpointTests(unittest.TestCase):
@@ -33,8 +34,12 @@ class EmbedCheckpointTests(unittest.TestCase):
             torch.tensor([[100., 0.], [0., 1.]]),
             torch.tensor([[0., 1.], [0., 1.]]),
             torch.tensor([[1., 0.], [0., 1.]]),
-        ]):
+        ]) as encoder:
+            encoder.garment_details = True
             output = torch.tensor(service.embed_images(crops))
+        expected_details = garment_details([image.convert("RGB") for image in crops])
+        for call in encoder.call_args_list:
+            torch.testing.assert_close(call.kwargs["details"], expected_details)
         expected = torch.nn.functional.normalize(torch.tensor([[2., 1.], [0., 3.]]))
         torch.testing.assert_close(output, expected)
         self.assertEqual(views[1][0].getpixel((9, 0)), (255, 255, 255))
@@ -45,6 +50,30 @@ class EmbedCheckpointTests(unittest.TestCase):
     def test_three_view_rejects_clip_before_loading_weights(self):
         with self.assertRaisesRegex(ValueError, "ViT"):
             EmbeddingService(three_view=True)
+
+    @patch("src.vit_embedding.ViTModel", return_value=torch.nn.Identity())
+    def test_detail_checkpoint_uses_the_original_crop_and_keeps_256_outputs(self, encoder):
+        model = ViTB16EmbeddingModel(pooling="mean-std", garment_details=True)
+        model.visual_projection.center = torch.zeros(1536 + DETAIL_WIDTH)
+        path = self.root / "details.pt"
+        torch.save({
+            "model_name": VIT_MODEL_NAME, "pooling": model.pooling,
+            "garment_details": True, "model_state_dict": model.state_dict(),
+        }, path)
+        restored, _ = load_vit_checkpoint(path)
+        images = [Image.new("RGB", (4, 8), "red"), Image.new("RGB", (8, 4), "red")]
+        details = garment_details(images)
+        self.assertEqual(details.shape, (2, DETAIL_WIDTH))
+        self.assertFalse(torch.equal(details[0], details[1]))
+        states = torch.randn(2, 3, 768)
+        tokens = pool_vit_tokens(states, restored.pooling)
+        expected = model.visual_projection(torch.cat((tokens, details), dim=1))
+        with patch.object(restored.vision_model, "forward", return_value=SimpleNamespace(last_hidden_state=states)):
+            output = restored(torch.zeros(2, 3, 224, 224), details=details)
+            self.assertEqual(output.shape, (2, 256))
+            torch.testing.assert_close(output, expected)
+            with self.assertRaisesRegex(ValueError, "details"):
+                restored(torch.zeros(2, 3, 224, 224))
 
     @patch("src.vit_embedding.ViTModel", return_value=torch.nn.Identity())
     def test_vit_reference_users_are_available_for_ranking_and_excluded_from_metadata(self, encoder):

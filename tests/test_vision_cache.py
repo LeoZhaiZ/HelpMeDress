@@ -9,6 +9,7 @@ import torch
 from PIL import Image
 
 from scripts.train_clip_triplet import encode_triplet_batch
+from src.garment_details import garment_details
 from src.vision_cache import load_vision_features
 
 
@@ -34,6 +35,25 @@ class PixelProcessor:
 
 
 class VisionCacheTests(unittest.TestCase):
+    def test_crop_details_reuse_and_preserve_cached_tokens(self):
+        encoder = TinyEncoder()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "red.png"
+            photo = Image.new("RGB", (7, 18), (255, 0, 0))
+            photo.save(path)
+
+            def load(details):
+                return load_vision_features(
+                    [path], path.with_suffix(".db"), encoder, PixelProcessor(),
+                    torch.device("cpu"), batch_size=1, include_details=details
+                )[path]
+
+            original = load(False)
+            expected = torch.cat((original, garment_details([photo])[0]))
+            torch.testing.assert_close(load(True), expected)
+            torch.testing.assert_close(load(False), original)
+            self.assertEqual(encoder.calls, 1)
+
     def test_scratch_pooling_modes_use_distinct_cache_entries(self):
         encoder = TinyEncoder()
         processor = PixelProcessor()

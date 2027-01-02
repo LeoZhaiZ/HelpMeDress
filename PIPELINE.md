@@ -1451,3 +1451,8 @@ i stored the adjustment as one extra Qdrant number. the app search matched all 5
 
 i averaged the original, a mirror and an 80% center crop for both uploads and shop photos.
 with `--three-view --calibrate-gallery` i got 87/500 top-five hits (17.4%) up from 63 (12.6%) on the same 5,000 development shop photos. no category filter.
+
+# January 2 - keeping the shape of the crop
+
+i realized resizing everything to a square hides how long or wide a piece is. i added `--garment-details` to the projection fit so it can learn from the original proportions, colors and edges too.
+on the same 500 development searches against 5,000 shop photos i got 116 top-five hits (23.2%), up from 87. fitting the same 43,888 training pairs without the extra details got 86.

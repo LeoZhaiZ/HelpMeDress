@@ -51,7 +51,7 @@ def read_stable_image(path: Path) -> tuple[Image.Image, tuple[int, int]]:
 
 def load_vision_features(
     image_paths, cache_path: Path, vision_model, processor, device, batch_size: int,
-    *, vit_pooling=None
+    *, vit_pooling=None, include_details=False
 ) -> dict[Path, torch.Tensor]:
     """Read current features and encode only missing or changed source images."""
     width = vision_model.config.hidden_size
@@ -63,6 +63,7 @@ def load_vision_features(
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     features = {}
     missing = []
+    versions_by_path = {}
 
     with closing(sqlite3.connect(cache_path, timeout=30)) as database:
         with database:
@@ -86,6 +87,8 @@ def load_vision_features(
             ).fetchone()
             if row is not None and len(row[0]) == width * 4:
                 features[path] = torch.frombuffer(bytearray(row[0]), dtype=torch.float32)
+                if include_details:
+                    versions_by_path[path] = version
             else:
                 missing.append(path)
 
@@ -125,6 +128,8 @@ def load_vision_features(
                 if image_version(path) != version:
                     raise RuntimeError(f"Image changed while encoding: {path}")
                 features[path] = feature
+                if include_details:
+                    versions_by_path[path] = version
                 rows.append((encoder, str(path), *version, feature.numpy().tobytes()))
 
             # Commit each batch so interrupted runs retain their completed work.
@@ -137,4 +142,19 @@ def load_vision_features(
             if done % (batch_size * 32) == 0 or done == len(missing):
                 print(f"Cached frozen features: {done}/{len(missing)}", flush=True)
 
+    if include_details:
+        from src.garment_details import garment_details
+
+        # Keep the expensive encoder cache reusable for either projection.
+        paths = sorted(features)
+        for start in range(0, len(paths), batch_size):
+            batch = paths[start:start + batch_size]
+            images = []
+            for path in batch:
+                image, version = read_stable_image(path)
+                if version != versions_by_path[path]:
+                    raise RuntimeError(f"Image changed before extracting garment details: {path}")
+                images.append(image)
+            for path, details in zip(batch, garment_details(images), strict=True):
+                features[path] = torch.cat((features[path], details))
     return features

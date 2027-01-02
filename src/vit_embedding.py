@@ -9,6 +9,7 @@ from src.config import (
     VIT_DEFAULT_POOLING, VIT_EMBEDDING_SIZE, VIT_EMBEDDING_SIZES, VIT_MODEL_NAME,
     VIT_POOLING_MODES,
 )
+from src.garment_details import DETAIL_WIDTH
 
 
 VIT_IMAGE_SIZE = 224
@@ -51,13 +52,17 @@ class ViTB16EmbeddingModel(torch.nn.Module):
         embedding_size: int = VIT_EMBEDDING_SIZE,
         *,
         pooling: str = VIT_DEFAULT_POOLING,
+        garment_details: bool = False,
     ):
         super().__init__()
         if type(embedding_size) is not int or embedding_size not in VIT_EMBEDDING_SIZES:
             raise ValueError(f"Unsupported ViT-B/16 embedding size: {embedding_size}")
         if pooling not in VIT_POOLING_MODES:
             raise ValueError(f"Unsupported ViT-B/16 pooling mode: {pooling}")
+        if type(garment_details) is not bool:
+            raise ValueError("Expected a boolean garment_details setting.")
         self.pooling = pooling
+        self.garment_details = garment_details
         config = ViTConfig(
             image_size=VIT_IMAGE_SIZE,
             patch_size=16,
@@ -67,11 +72,17 @@ class ViTB16EmbeddingModel(torch.nn.Module):
             intermediate_size=3072,
         )
         self.vision_model = ViTModel(config, add_pooling_layer=False)
-        self.visual_projection = GarmentProjection(pooled_width(config.hidden_size, pooling), embedding_size)
+        width = pooled_width(config.hidden_size, pooling) + (DETAIL_WIDTH if garment_details else 0)
+        self.visual_projection = GarmentProjection(width, embedding_size)
 
-    def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
+    def forward(self, pixel_values: torch.Tensor, *, details: torch.Tensor | None = None) -> torch.Tensor:
+        if self.garment_details != (details is not None):
+            raise ValueError("Crop details must match the ViT checkpoint configuration.")
         hidden_states = self.vision_model(pixel_values=pixel_values).last_hidden_state
-        return self.visual_projection(pool_vit_tokens(hidden_states, self.pooling))
+        features = pool_vit_tokens(hidden_states, self.pooling)
+        if details is not None:
+            features = torch.cat((features, details), dim=1)
+        return self.visual_projection(features)
 
 
 def make_vit_image_processor():
@@ -92,6 +103,7 @@ def load_vit_checkpoint(checkpoint_path: Path) -> tuple[ViTB16EmbeddingModel, di
     model = ViTB16EmbeddingModel(
         embedding_size=checkpoint.get("embedding_size", VIT_EMBEDDING_SIZE),
         pooling=checkpoint.get("pooling", VIT_DEFAULT_POOLING),
+        garment_details=checkpoint.get("garment_details", False),
     )
     if "visual_projection.center" in state:
         model.visual_projection.center = torch.zeros(model.visual_projection.in_features)

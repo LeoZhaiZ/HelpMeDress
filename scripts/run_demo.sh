@@ -10,7 +10,11 @@ if [[ $# -gt 1 || ( $# -eq 1 && "${1:-}" != --vit ) ]]; then
 fi
 if [[ ${1:-} == --vit ]]; then
     export HELPMEDRESS_VIT_VIEWS=${HELPMEDRESS_VIT_VIEWS:-3}
-    export HELPMEDRESS_VIT_CHECKPOINT=${HELPMEDRESS_VIT_CHECKPOINT:-data/processed/checkpoints/vit_b16_scratch_agreement15_patchstats_r001.pt}
+    default_vit=data/processed/checkpoints/vit_b16_scratch_garment_details_r001.pt
+    if [[ ! -f "$default_vit" ]]; then
+        default_vit=data/processed/checkpoints/vit_b16_scratch_agreement15_patchstats_r001.pt
+    fi
+    export HELPMEDRESS_VIT_CHECKPOINT=${HELPMEDRESS_VIT_CHECKPOINT:-$default_vit}
     export HELPMEDRESS_QDRANT_PATH=${HELPMEDRESS_QDRANT_PATH:-data/processed/qdrant_vit_demo}
 fi
 if [[ -n "${HELPMEDRESS_VIT_CHECKPOINT:-}" ]]; then

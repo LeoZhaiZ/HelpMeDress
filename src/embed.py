@@ -153,22 +153,30 @@ class EmbeddingService:
         # also makes uploads with grayscale or transparent pixels safe to use.
         rgb_images = [image.convert("RGB") for image in images]
 
-        embeddings = self._encode_normalized(rgb_images)
+        # Use the original crop's shape and layout for every augmented view.
+        details = None
+        if self.model_name == VIT_MODEL_NAME and self.model.garment_details:
+            from src.garment_details import garment_details
+
+            details = garment_details(rgb_images).to(self.device)
+        embeddings = self._encode_normalized(rgb_images, details)
         if not self.three_view:
             return embeddings.tolist()
 
         # Encode one view at a time to keep peak encoder memory at one batch.
         embeddings += self._encode_normalized([
             image.transpose(Image.Transpose.FLIP_LEFT_RIGHT) for image in rgb_images
-        ])
+        ], details)
         crops = []
         for image in rgb_images:
             dx, dy = round(image.width * 0.1), round(image.height * 0.1)
             crops.append(image.crop((dx, dy, image.width - dx, image.height - dy)))
-        embeddings += self._encode_normalized(crops)
+        embeddings += self._encode_normalized(crops, details)
         return self._normalize(embeddings).tolist()
 
-    def _encode_normalized(self, rgb_images: list[Image.Image]) -> np.ndarray:
+    def _encode_normalized(
+        self, rgb_images: list[Image.Image], details: torch.Tensor | None
+    ) -> np.ndarray:
         """Normalize each view before mixing so its raw norm doesn't set its vote."""
         inputs = self.processor(
             images=rgb_images,
@@ -177,7 +185,7 @@ class EmbeddingService:
 
         with torch.inference_mode():
             if self.model_name == VIT_MODEL_NAME:
-                image_features = self.model(pixel_values=inputs.pixel_values)
+                image_features = self.model(pixel_values=inputs.pixel_values, details=details)
             else:
                 image_output = self.model.get_image_features(**inputs)
                 image_features = image_output.pooler_output

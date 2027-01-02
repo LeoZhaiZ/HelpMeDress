@@ -736,6 +736,7 @@ def main() -> int:
             image_paths, resolve_from_project(args.feature_cache),
             model.vision_model, processor, device, batch_size=32,
             vit_pooling=model.pooling if args.vit_head_from else None,
+            include_details=bool(args.vit_head_from and model.garment_details),
         )
         if args.center_features:
             # One vote per distinct training crop. Never fit the mean on tuning or search.
@@ -850,6 +851,7 @@ def main() -> int:
         checkpoint["backbone_patch_weight_change"] = patch_weight_change
         checkpoint["embedding_size"] = model.visual_projection.out_features
         checkpoint["pooling"] = model.pooling
+        checkpoint["garment_details"] = model.garment_details
         checkpoint["seed"] = args.seed
         if args.vit_head_from:
             checkpoint["backbone_source"] = args.vit_head_from

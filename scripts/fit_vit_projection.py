@@ -158,6 +158,10 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--ridge", type=float, default=0.001)
     parser.add_argument(
+        "--garment-details", action="store_true",
+        help="Fit the projection on ViT tokens plus crop shape, color and texture."
+    )
+    parser.add_argument(
         "--agreement-power", type=float, default=0.5,
         help="Exponent for positive user/shop agreement scores (default: square root)."
     )
@@ -188,19 +192,14 @@ def main():
     from scripts.train_clip_triplet import choose_device, validate_mining_labels
     from src.training_data import FashionTripletDataset
     from src.vision_cache import load_vision_features
-    from src.vit_embedding import (
-        GarmentProjection, load_vit_checkpoint, make_vit_image_processor, pooled_width,
-    )
+    from src.vit_embedding import GarmentProjection, load_vit_checkpoint, make_vit_image_processor
 
     model, _ = load_vit_checkpoint(args.checkpoint)
     width = model.visual_projection.out_features
     if width != 256:
         parser.error("This scratch ViT benchmark requires 256 outputs.")
-    if args.pooling and model.pooling != args.pooling:
-        model.pooling = args.pooling
-        model.visual_projection = GarmentProjection(
-            pooled_width(model.vision_model.config.hidden_size, model.pooling), width
-        )
+    model.pooling = args.pooling or model.pooling
+    model.garment_details = args.garment_details or model.garment_details
     device = choose_device(torch, args.device)
     training = FashionTripletDataset(args.train_triplets.resolve())
     indexes = list(range(len(training)))
@@ -229,6 +228,7 @@ def main():
     features = load_vision_features(
         paths, args.feature_cache, model.vision_model.to(device),
         make_vit_image_processor(), device, batch_size=32, vit_pooling=model.pooling,
+        include_details=model.garment_details,
     )
     model.cpu()
     if args.train_metadata:
@@ -242,6 +242,7 @@ def main():
             torch.stack([features[path] for path in positives]),
             width, args.ridge, agreement_power=args.agreement_power,
         )
+    model.visual_projection = GarmentProjection(len(center), width)
     model.visual_projection.center = center
     with torch.no_grad():
         model.visual_projection.weight.copy_(weight)
@@ -265,6 +266,7 @@ def main():
             "model_name": VIT_MODEL_NAME,
             "embedding_size": width,
             "pooling": model.pooling,
+            "garment_details": model.garment_details,
             "backbone_source": str(args.checkpoint),
             "train_triplets": str(args.train_triplets),
             "training_pairs": pair_count,

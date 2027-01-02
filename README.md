@@ -69,9 +69,10 @@ so the original baseline measurements are not overwritten.
 
 ## Run the local demo
 
-For the **scratch ViT**, run `bash scripts/run_demo.sh --vit`. The first launch
-needs the local `vit_b16_scratch_agreement15_patchstats_r001.pt` checkpoint and
-the prepared shop catalog. It indexes the shop photos in embedded Qdrant
+For the **scratch ViT**, run `bash scripts/run_demo.sh --vit`. It uses the prepared
+shop catalog and prefers `vit_b16_scratch_garment_details_r001.pt` in
+`data/processed/checkpoints`. It falls back to `vit_b16_scratch_agreement15_patchstats_r001.pt`
+if the new checkpoint is missing. It indexes the shop photos in embedded Qdrant
 under `data/processed/qdrant_vit_demo`. Each vector combines the original photo,
 its mirror and an 80% center crop. For faster single-view searches, run
 `HELPMEDRESS_VIT_VIEWS=1 bash scripts/run_demo.sh --vit`. Each mode keeps its
