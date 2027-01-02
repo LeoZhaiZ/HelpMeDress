@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
+from PIL import Image
 
 from src.config import CLIP_MODEL_NAME, VIT_MODEL_NAME
 from src.embed import EmbeddingService, load_visual_projection_checkpoint
@@ -12,6 +13,39 @@ from src.vit_embedding import ViTB16EmbeddingModel, load_vit_checkpoint
 
 
 class EmbedCheckpointTests(unittest.TestCase):
+    def test_three_views_use_equal_votes_in_input_order_and_preserve_pixels(self):
+        service = EmbeddingService.__new__(EmbeddingService)
+        service.model_name = VIT_MODEL_NAME
+        service.device = "cpu"
+        service.three_view = True
+        crops = [Image.new("L", (10, 10)), Image.new("RGB", (1, 1))]
+        crops[0].putpixel((0, 0), 255)
+        inputs = SimpleNamespace(pixel_values=None)
+        inputs.to = lambda device: inputs
+        views = []
+
+        def processor(images, return_tensors):
+            views.append(images)
+            return inputs
+
+        service.processor = processor
+        with patch.object(service, "model", create=True, side_effect=[
+            torch.tensor([[100., 0.], [0., 1.]]),
+            torch.tensor([[0., 1.], [0., 1.]]),
+            torch.tensor([[1., 0.], [0., 1.]]),
+        ]):
+            output = torch.tensor(service.embed_images(crops))
+        expected = torch.nn.functional.normalize(torch.tensor([[2., 1.], [0., 3.]]))
+        torch.testing.assert_close(output, expected)
+        self.assertEqual(views[1][0].getpixel((9, 0)), (255, 255, 255))
+        self.assertEqual(views[2][0].size, (8, 8))
+        self.assertEqual(views[2][1].size, (1, 1))
+        self.assertEqual(crops[0].getpixel((0, 0)), 255)
+
+    def test_three_view_rejects_clip_before_loading_weights(self):
+        with self.assertRaisesRegex(ValueError, "ViT"):
+            EmbeddingService(three_view=True)
+
     @patch("src.vit_embedding.ViTModel", return_value=torch.nn.Identity())
     def test_vit_reference_users_are_available_for_ranking_and_excluded_from_metadata(self, encoder):
         model = ViTB16EmbeddingModel()

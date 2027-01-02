@@ -77,6 +77,7 @@ class EmbeddingService:
         untrained_seed: int | None = None,
         untrained_embedding_size: int | None = None,
         untrained_pooling: str | None = None,
+        three_view: bool = False,
     ):
         self.model_name = model_name
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -84,6 +85,9 @@ class EmbeddingService:
             Path(checkpoint_path) if checkpoint_path is not None else None
         )
         self.checkpoint_metadata = None
+        if three_view and model_name != VIT_MODEL_NAME:
+            raise ValueError("Three-view encoding requires the scratch ViT.")
+        self.three_view = three_view
 
         if untrained_embedding_size is not None and untrained_seed is None:
             raise ValueError("Selecting the untrained embedding size requires an untrained seed.")
@@ -149,6 +153,23 @@ class EmbeddingService:
         # also makes uploads with grayscale or transparent pixels safe to use.
         rgb_images = [image.convert("RGB") for image in images]
 
+        embeddings = self._encode_normalized(rgb_images)
+        if not self.three_view:
+            return embeddings.tolist()
+
+        # Encode one view at a time to keep peak encoder memory at one batch.
+        embeddings += self._encode_normalized([
+            image.transpose(Image.Transpose.FLIP_LEFT_RIGHT) for image in rgb_images
+        ])
+        crops = []
+        for image in rgb_images:
+            dx, dy = round(image.width * 0.1), round(image.height * 0.1)
+            crops.append(image.crop((dx, dy, image.width - dx, image.height - dy)))
+        embeddings += self._encode_normalized(crops)
+        return self._normalize(embeddings).tolist()
+
+    def _encode_normalized(self, rgb_images: list[Image.Image]) -> np.ndarray:
+        """Normalize each view before mixing so its raw norm doesn't set its vote."""
         inputs = self.processor(
             images=rgb_images,
             return_tensors="pt"
@@ -161,18 +182,14 @@ class EmbeddingService:
                 image_output = self.model.get_image_features(**inputs)
                 image_features = image_output.pooler_output
 
-        embeddings = image_features.cpu().numpy()
+        return self._normalize(image_features.cpu().numpy())
 
-        # Normalize every vector independently so cosine similarity works
-        # properly for each image in the batch.
+    @staticmethod
+    def _normalize(embeddings: np.ndarray) -> np.ndarray:
         norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
-
-        if np.any(norms == 0):
-            raise ValueError("Embedding norm is zero.")
-
-        normalized_embeddings = embeddings / norms
-
-        return normalized_embeddings.tolist()
+        if np.any(norms == 0) or not np.isfinite(norms).all():
+            raise ValueError("Expected finite nonzero embedding norms.")
+        return embeddings / norms
 
     def embed_image(self, image: Image.Image) -> list[float]:
         """Create one normalized embedding for a single image."""

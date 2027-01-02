@@ -72,7 +72,10 @@ so the original baseline measurements are not overwritten.
 For the **scratch ViT**, run `bash scripts/run_demo.sh --vit`. The first launch
 needs the local `vit_b16_scratch_agreement15_patchstats_r001.pt` checkpoint and
 the prepared shop catalog. It indexes the shop photos in embedded Qdrant
-under `data/processed/qdrant_vit_demo`. Stop the demo before reindexing.
+under `data/processed/qdrant_vit_demo`. Each vector combines the original photo,
+its mirror and an 80% center crop. For faster single-view searches, run
+`HELPMEDRESS_VIT_VIEWS=1 bash scripts/run_demo.sh --vit`. Each mode keeps its
+own index. Stop the demo before reindexing.
 
 For the **CLIP demo**, open Docker Desktop and run this from the project root:
 

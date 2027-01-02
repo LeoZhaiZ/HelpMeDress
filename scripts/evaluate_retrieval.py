@@ -62,6 +62,10 @@ def parse_args():
         help="Number of garment crops embedded together (default: 32)."
     )
     parser.add_argument(
+        "--three-view", action="store_true",
+        help="Average normalized scratch ViT embeddings of each crop, its mirror and its center."
+    )
+    parser.add_argument(
         "--calibrate-gallery", action="store_true",
         help="Discount gallery crops that also score highly against training user photos."
     )
@@ -116,6 +120,8 @@ def parse_args():
         parser.error("--batch-size must be greater than zero.")
     if args.grid_count < 0:
         parser.error("--grid-count cannot be negative.")
+    if args.three_view and args.model != VIT_MODEL_NAME:
+        parser.error("--three-view requires --model vit-b16-scratch.")
     if args.calibrate_gallery and (args.model != VIT_MODEL_NAME or not args.checkpoint):
         parser.error("--calibrate-gallery needs a scratch ViT checkpoint with reference users.")
     if args.untrained_seed is not None and args.model != VIT_MODEL_NAME:
@@ -595,6 +601,7 @@ def main() -> int:
             untrained_seed=args.untrained_seed,
             untrained_embedding_size=args.embedding_size,
             untrained_pooling=args.pooling,
+            three_view=args.three_view,
         )
     except (FileNotFoundError, ValueError) as error:
         print(f"Could not load embedding model: {error}")
@@ -617,6 +624,8 @@ def main() -> int:
             print("Refit the scratch projection with --store-reference-users to calibrate.")
             return 1
         model_suffix += "_calibrated"
+    if args.three_view:
+        model_suffix += "_three_view"
     category_suffix = "_category_filtered" if args.category_filter else ""
     result_suffix = f"{model_suffix}{category_suffix}"
     output_path = resolve_from_project(
@@ -685,6 +694,7 @@ def main() -> int:
     }
     if args.model == VIT_MODEL_NAME:
         results["pooling"] = embedding_service.model.pooling
+        results["three_view"] = args.three_view
     if args.calibrate_gallery:
         results["gallery_calibration"] = {
             "training_users": len(references),

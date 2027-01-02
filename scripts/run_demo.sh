@@ -9,6 +9,7 @@ if [[ $# -gt 1 || ( $# -eq 1 && "${1:-}" != --vit ) ]]; then
     exit 1
 fi
 if [[ ${1:-} == --vit ]]; then
+    export HELPMEDRESS_VIT_VIEWS=${HELPMEDRESS_VIT_VIEWS:-3}
     export HELPMEDRESS_VIT_CHECKPOINT=${HELPMEDRESS_VIT_CHECKPOINT:-data/processed/checkpoints/vit_b16_scratch_agreement15_patchstats_r001.pt}
     export HELPMEDRESS_QDRANT_PATH=${HELPMEDRESS_QDRANT_PATH:-data/processed/qdrant_vit_demo}
 fi

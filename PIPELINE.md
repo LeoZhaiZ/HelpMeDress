@@ -1446,3 +1446,8 @@ checkpoint `vit_b16_scratch_agreement15_patchstats_r001.pt` got 5.6% at 1 and 19
 
 `bash scripts/run_demo.sh --vit` uses the scratch model and a separate local shop index.
 i stored the adjustment as one extra Qdrant number. the app search matched all 500 development top fives in order.
+
+# January 2 - three views
+
+i averaged the original, a mirror and an 80% center crop for both uploads and shop photos.
+with `--three-view --calibrate-gallery` i got 87/500 top-five hits (17.4%) up from 63 (12.6%) on the same 5,000 development shop photos. no category filter.

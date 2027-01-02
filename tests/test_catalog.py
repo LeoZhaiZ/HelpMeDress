@@ -24,12 +24,19 @@ class CatalogConfigurationTests(unittest.TestCase):
             return search.call_args.kwargs["collection_name"]
 
         with patch.dict(os.environ, {
-            "HELPMEDRESS_VIT_CHECKPOINT": "scratch.pt", "HELPMEDRESS_CLIP_CHECKPOINT": ""
+            "HELPMEDRESS_VIT_CHECKPOINT": "scratch.pt", "HELPMEDRESS_CLIP_CHECKPOINT": "",
+            "HELPMEDRESS_VIT_VIEWS": "1",
         }):
+            embed.return_value.three_view = False
             first = collection()
             embed.assert_called_once_with(
-                checkpoint_path=PROJECT_ROOT / "scratch.pt", model_name=VIT_MODEL_NAME
+                checkpoint_path=PROJECT_ROOT / "scratch.pt", model_name=VIT_MODEL_NAME, three_view=False
             )
+            with patch.dict(os.environ, {"HELPMEDRESS_VIT_VIEWS": "3"}):
+                embed.return_value.three_view = True
+                self.assertNotEqual(collection(), first)
+                self.assertTrue(embed.call_args.kwargs["three_view"])
+            embed.return_value.three_view = False
             self.assertTrue(first.startswith(QDRANT_COLLECTION_NAME + "_vit_"))
             self.assertEqual(search.call_args.kwargs["reference_users"].shape, (20, 2))
             with patch.dict(os.environ, {"HELPMEDRESS_VIT_CHECKPOINT": "copy.pt"}):
